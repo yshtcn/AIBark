@@ -481,14 +481,20 @@ async function loadPrompts() {
     return;
   }
   let html = '';
-  for (const [section, content] of Object.entries(data)) {
-    html += `<h3>${escHtml(section)}</h3>`;
-    if (typeof content === 'object') {
-      for (const [k, v] of Object.entries(content)) {
-        html += `<div style="margin:.5rem 0"><strong>${escHtml(k)}：</strong><span style="color:#666">${escHtml(typeof v === 'string' ? v : JSON.stringify(v))}</span></div>`;
-      }
-    } else {
-      html += `<p style="color:#666">${escHtml(String(content))}</p>`;
+  if (data.system_prompt) {
+    html += '<h3>系统提示词</h3>';
+    html += `<div style="background:#f8f9fa;padding:12px;border-radius:8px;font-size:.85rem;white-space:pre-wrap;max-height:200px;overflow-y:auto;margin-bottom:1rem">${escHtml(data.system_prompt)}</div>`;
+  }
+  const groups = data.groups || {};
+  if (Object.keys(groups).length) {
+    html += '<h3>消息分组</h3>';
+    for (const [gn, gc] of Object.entries(groups)) {
+      html += `<div style="margin:.75rem 0;padding:10px;background:#fafbff;border-radius:8px;border-left:3px solid #1a73e8">
+        <strong>${escHtml(gn)}</strong>
+        <div style="color:#666;font-size:.85rem;margin-top:4px">${escHtml(gc.description || '')}</div>
+        ${gc.keywords && gc.keywords.length ? '<div style="margin-top:4px">' + gc.keywords.map(k => '<span class="tag">' + escHtml(k) + '</span>').join(' ') + '</div>' : ''}
+        ${gc.instructions ? '<div style="color:#888;font-size:.82rem;margin-top:4px;font-style:italic">' + escHtml(gc.instructions) + '</div>' : ''}
+      </div>`;
     }
   }
   el.innerHTML = html;
@@ -538,13 +544,64 @@ async function loadMessages() {
   if (!msgs.length) { el.innerHTML = '<p style="color:#888">暂无消息</p>'; return; }
   let html = '';
   for (const m of msgs) {
-    html += `<div class="msg-item">
-      <div class="msg-title">${escHtml(m.title || '(无标题)')}</div>
-      <div class="msg-body">${escHtml(m.body || '')}</div>
-      <div class="msg-meta">ID: ${escHtml(m.id)} | 组: ${escHtml(m.group_name || '-')} | 用户: ${escHtml(m.user_key || '-')} | ${escHtml(m.created_at || '')}</div>
+    const aiTag = m.ai_processed ? '<span class="tag" style="background:#d4edda;color:#155724">AI</span>' : '<span class="tag" style="background:#f8d7da;color:#721c24">原文</span>';
+    const ts = m.created_at ? new Date(m.created_at * 1000).toLocaleString('zh-CN') : '';
+    html += `<div class="msg-item" style="cursor:pointer" onclick="showMsgDetail('${escHtml(m.id)}')">
+      <div style="display:flex;align-items:center;gap:6px">
+        ${aiTag}<span class="tag">${escHtml(m.group_name || '-')}</span>
+        <span class="msg-title" style="flex:1">${escHtml(m.title || '(无标题)')}</span>
+        <span style="color:#999;font-size:.78rem">${ts}</span>
+      </div>
+      <div class="msg-body" style="margin-top:4px">${escHtml((m.body || '').substring(0, 120))}${(m.body||'').length > 120 ? '...' : ''}</div>
+      <div class="msg-meta">用户: ${escHtml(m.user_key || '-')}</div>
     </div>`;
   }
   el.innerHTML = html;
+}
+
+function showMsgDetail(msgId) {
+  fetch('/message/' + msgId, { headers: { 'Accept': 'application/json' } })
+    .then(r => r.json())
+    .then(data => {
+      if (data.code !== 200) { toast('消息不存在', true); return; }
+      const m = data.data;
+      const ts = m.created_at ? new Date(m.created_at * 1000).toLocaleString('zh-CN') : '';
+      const aiTag = m.ai_processed ? 'AI 处理' : '原文透传';
+      let paramsHtml = '';
+      if (m.bark_params) {
+        try {
+          const bp = typeof m.bark_params === 'string' ? JSON.parse(m.bark_params) : m.bark_params;
+          const entries = Object.entries(bp).filter(([k,v]) => v !== null && v !== '');
+          if (entries.length) {
+            paramsHtml = '<div style="margin-top:1rem"><h4 style="font-size:.9rem;color:#666;margin-bottom:.5rem">Bark 推送参数</h4><table style="font-size:.82rem">';
+            for (const [k, v] of entries) paramsHtml += `<tr><td style="padding:2px 8px;color:#888">${escHtml(k)}</td><td style="padding:2px 8px">${escHtml(String(v))}</td></tr>`;
+            paramsHtml += '</table></div>';
+          }
+        } catch(e) {}
+      }
+      let origHtml = '';
+      if (m.ai_processed && (m.original_title || m.original_body)) {
+        origHtml = `<div style="margin-top:1rem;padding-top:.75rem;border-top:1px solid #eee">
+          <h4 style="font-size:.9rem;color:#888;margin-bottom:.5rem">原始消息</h4>
+          ${m.original_title ? '<p><strong>' + escHtml(m.original_title) + '</strong></p>' : ''}
+          <p style="color:#666">${escHtml(m.original_body || '')}</p>
+        </div>`;
+      }
+      openModal(`
+        <div style="display:flex;gap:6px;margin-bottom:.75rem">
+          <span class="tag">${escHtml(m.group_name || '-')}</span>
+          <span class="tag" style="background:${m.ai_processed ? '#d4edda' : '#f8d7da'};color:${m.ai_processed ? '#155724' : '#721c24'}">${aiTag}</span>
+          <span style="color:#999;font-size:.82rem;margin-left:auto">${ts}</span>
+        </div>
+        <h3 style="margin-bottom:.5rem">${escHtml(m.title || '(无标题)')}</h3>
+        ${m.subtitle ? '<p style="color:#666;margin-bottom:.5rem">' + escHtml(m.subtitle) + '</p>' : ''}
+        <div style="line-height:1.6;white-space:pre-wrap">${escHtml(m.body || '')}</div>
+        ${paramsHtml}
+        ${origHtml}
+        <div class="modal-actions"><button class="btn-secondary" onclick="closeModal()">关闭</button></div>
+      `);
+    })
+    .catch(e => toast('加载失败: ' + e.message, true));
 }
 
 /* ---- Settings ---- */
