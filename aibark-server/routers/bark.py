@@ -5,11 +5,11 @@ from typing import Any, Optional
 from fastapi import APIRouter, Request, Query
 from fastapi.responses import JSONResponse
 
-from ..core.key_resolver import resolve_key, KeyType
-from ..core.ai_handler import process_message
-from ..core.bark_client import forward_to_bark, proxy_raw_request
-from ..core.config_manager import get_admin
-from ..models.db import MessageDB
+from core.key_resolver import resolve_key, KeyType
+from core.ai_handler import process_message
+from core.bark_client import forward_to_bark, proxy_raw_request
+from core.config_manager import get_admin
+from models.db import MessageDB
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -125,9 +125,7 @@ async def _handle_push(key: str, params: dict[str, Any]) -> JSONResponse:
         params["group"] = group
 
     if _db:
-        user_key = resolved.get("original_key", key)
-        msg_id = _db.save_message(
-            user_key=user_key,
+        save_kwargs = dict(
             group_name=group,
             title=params.get("title", ""),
             subtitle=params.get("subtitle", ""),
@@ -140,7 +138,27 @@ async def _handle_push(key: str, params: dict[str, Any]) -> JSONResponse:
             ),
             ai_processed=ai_processed,
         )
-        params["url"] = _build_server_url(msg_id)
+
+        if key_type == KeyType.GROUP:
+            target_user_keys = []
+            from core.config_manager import get_users
+            users_config = get_users()
+            for uid in resolved.get("user_ids", []):
+                ud = users_config.get(uid, {})
+                ak = ud.get("aibark_key")
+                if ak:
+                    target_user_keys.append(ak)
+            if not target_user_keys:
+                target_user_keys = [resolved.get("original_key", key)]
+        else:
+            target_user_keys = [resolved.get("original_key", key)]
+
+        msg_id = None
+        for target_uk in target_user_keys:
+            msg_id = _db.save_message(user_key=target_uk, **save_kwargs)
+
+        if msg_id:
+            params["url"] = _build_server_url(msg_id)
 
     params.pop("device_key", None)
     params.pop("device_keys", None)

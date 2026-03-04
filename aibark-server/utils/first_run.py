@@ -2,7 +2,7 @@ import uuid
 import logging
 from pathlib import Path
 
-from ..core.config_manager import init_config, load_config, save_config
+from core.config_manager import init_config, load_config, save_config
 
 logger = logging.getLogger(__name__)
 

@@ -10,12 +10,15 @@ SAMPLE_DIR = Path(__file__).parent.parent / "config-sample"
 DEFAULT_CONFIG_DIR = Path(__file__).parent.parent / "config"
 
 _config_cache: dict[str, Any] = {}
+_active_config_dir: Optional[str] = None
 
 
 def init_config(config_dir: Optional[str] = None) -> Path:
-    """Initialize config directory; copy samples if empty."""
+    """Initialize config directory; copy samples if empty. Stores path for later use."""
+    global _active_config_dir
     target = Path(config_dir) if config_dir else DEFAULT_CONFIG_DIR
     target.mkdir(parents=True, exist_ok=True)
+    _active_config_dir = str(target)
 
     for sample_file in SAMPLE_DIR.glob("*.json"):
         dest = target / sample_file.name
@@ -27,7 +30,11 @@ def init_config(config_dir: Optional[str] = None) -> Path:
     return target
 
 
-def _config_dir() -> Path:
+def _resolve_config_dir(config_dir: Optional[str] = None) -> Path:
+    if config_dir:
+        return Path(config_dir)
+    if _active_config_dir:
+        return Path(_active_config_dir)
     if DEFAULT_CONFIG_DIR.exists():
         return DEFAULT_CONFIG_DIR
     return SAMPLE_DIR
@@ -37,7 +44,7 @@ def load_config(name: str, config_dir: Optional[str] = None) -> dict:
     if name in _config_cache:
         return _config_cache[name]
 
-    base = Path(config_dir) if config_dir else _config_dir()
+    base = _resolve_config_dir(config_dir)
     path = base / f"{name}.json"
     if not path.exists():
         logger.warning("Config file not found: %s", path)
@@ -51,7 +58,7 @@ def load_config(name: str, config_dir: Optional[str] = None) -> dict:
 
 
 def save_config(name: str, data: dict, config_dir: Optional[str] = None):
-    base = Path(config_dir) if config_dir else _config_dir()
+    base = _resolve_config_dir(config_dir)
     base.mkdir(parents=True, exist_ok=True)
     path = base / f"{name}.json"
 

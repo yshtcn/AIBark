@@ -5,7 +5,7 @@ from typing import Optional
 
 import httpx
 
-from .config_manager import get_models_config
+from core.config_manager import get_models_config
 
 logger = logging.getLogger(__name__)
 
@@ -66,9 +66,10 @@ async def call_ai_model(
                 model_names, all_models, system_prompt, user_message, history, json_mode
             )
         else:
-            random.shuffle(model_names)
+            shuffled = list(model_names)
+            random.shuffle(shuffled)
             return await _call_with_fallback(
-                model_names, all_models, system_prompt, user_message, history, json_mode
+                shuffled, all_models, system_prompt, user_message, history, json_mode
             )
 
     model_info = _select_model(model_group, config_dir)

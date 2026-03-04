@@ -2,7 +2,7 @@ import logging
 from typing import Optional
 from urllib.parse import urlparse
 
-from .config_manager import get_users, get_groups
+from core.config_manager import get_users, get_groups
 
 logger = logging.getLogger(__name__)
 
@@ -71,8 +71,8 @@ def resolve_group_key(group_key: str, config_dir: Optional[str] = None) -> dict:
             user_ids = group_data.get("user_ids", [])
             all_device_keys = []
             bark_server = ""
+            users = get_users(config_dir)
             for uid in user_ids:
-                users = get_users(config_dir)
                 user_data = users.get(uid, {})
                 for url in user_data.get("bark_url", []):
                     dk = extract_device_key_from_url(url)

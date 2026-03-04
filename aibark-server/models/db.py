@@ -116,11 +116,24 @@ class MessageDB:
 
     def get_all_messages(
         self,
-        user_key: str,
+        user_key: Optional[str] = None,
         group_name: Optional[str] = None,
         limit: int = 1000,
     ) -> list[dict]:
-        return self.get_messages_since(user_key, since=None, group_name=group_name, limit=limit)
+        if user_key:
+            return self.get_messages_since(user_key, since=None, group_name=group_name, limit=limit)
+
+        query = "SELECT * FROM messages WHERE 1=1"
+        params: list = []
+        if group_name:
+            query += " AND group_name = ?"
+            params.append(group_name)
+        query += " ORDER BY created_at DESC LIMIT ?"
+        params.append(limit)
+
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+            return [dict(r) for r in rows]
 
     def get_recent_history(
         self, user_key: str, count: int = 20

@@ -5,11 +5,11 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
 
-from ..core.config_manager import (
+from core.config_manager import (
     get_admin, get_users, get_groups, get_prompts, get_models_config,
     save_config, reload_config,
 )
-from ..models.db import MessageDB
+from models.db import MessageDB
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin")
@@ -178,9 +178,6 @@ async def list_messages(
     if not _db:
         return JSONResponse({"code": 500, "message": "DB not initialized"}, status_code=500)
 
-    if user_key:
-        messages = _db.get_all_messages(user_key, group_name=group, limit=limit)
-    else:
-        messages = _db.get_all_messages("", group_name=group, limit=limit)
+    messages = _db.get_all_messages(user_key=user_key, group_name=group, limit=limit)
 
     return JSONResponse({"code": 200, "data": messages, "count": len(messages)})

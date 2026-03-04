@@ -6,7 +6,7 @@ from pathlib import Path
 from datetime import datetime
 
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QTimer, QThread, Signal as QtSignal, QObject
 
 from core.cache import LocalCache
 from core.sync import SyncService
@@ -25,6 +25,7 @@ SYNC_INTERVAL_MS = 5 * 60 * 1000  # 5 minutes
 
 def load_config() -> dict:
     config_paths = [
+        Path.cwd() / "config" / "client.json",
         Path.cwd() / "client.json",
         Path.home() / ".aibark" / "client.json",
     ]
@@ -33,6 +34,30 @@ def load_config() -> dict:
             with open(p, "r", encoding="utf-8") as f:
                 return json.load(f)
     return {}
+
+
+class SyncWorker(QObject):
+    finished = QtSignal(list)
+    error = QtSignal(str)
+
+    def __init__(self, sync_service: SyncService, full: bool = False):
+        super().__init__()
+        self._sync_service = sync_service
+        self._full = full
+
+    def run(self):
+        loop = asyncio.new_event_loop()
+        try:
+            if self._full:
+                msgs = loop.run_until_complete(self._sync_service.sync_full())
+            else:
+                msgs = loop.run_until_complete(self._sync_service.sync_incremental())
+            self.finished.emit(msgs)
+        except Exception as e:
+            logger.exception("Sync error: %s", e)
+            self.error.emit(str(e))
+        finally:
+            loop.close()
 
 
 def run_gui():
@@ -54,6 +79,8 @@ def run_gui():
     window = MainWindow(cache)
     tray = SystemTray(app)
 
+    _active_threads: list[QThread] = []
+
     def toggle_window():
         if window.isVisible():
             window.hide()
@@ -61,44 +88,44 @@ def run_gui():
             window.show()
             window.activateWindow()
 
-    def do_sync():
-        loop = asyncio.new_event_loop()
+    def _run_sync_in_thread(full: bool = False):
+        thread = QThread()
+        worker = SyncWorker(sync_service, full=full)
+        worker.moveToThread(thread)
 
-        def _run():
-            msgs = loop.run_until_complete(sync_service.sync_incremental())
-            return msgs
-
-        try:
-            msgs = _run()
+        def on_finished(msgs):
             window.refresh_groups()
             now = datetime.now().strftime("%H:%M:%S")
             window.update_sync_time(now)
-
             if msgs:
-                tray.show_notification(
-                    "AIBark",
-                    f"收到 {len(msgs)} 条新消息",
-                )
-
+                tray.show_notification("AIBark", f"收到 {len(msgs)} 条新消息")
             groups = cache.get_all_groups()
             total_unread = sum(g.get("unread_count", 0) for g in groups)
             tray.set_unread_count(total_unread)
-        except Exception as e:
-            logger.exception("Sync error: %s", e)
-        finally:
-            loop.close()
+            thread.quit()
+
+        def on_error(err):
+            logger.error("Sync thread error: %s", err)
+            thread.quit()
+
+        def on_thread_finished():
+            if thread in _active_threads:
+                _active_threads.remove(thread)
+            thread.deleteLater()
+
+        worker.finished.connect(on_finished)
+        worker.error.connect(on_error)
+        thread.started.connect(worker.run)
+        thread.finished.connect(on_thread_finished)
+
+        _active_threads.append(thread)
+        thread.start()
+
+    def do_sync():
+        _run_sync_in_thread(full=False)
 
     def do_full_sync():
-        loop = asyncio.new_event_loop()
-        try:
-            loop.run_until_complete(sync_service.sync_full())
-            window.refresh_groups()
-            now = datetime.now().strftime("%H:%M:%S")
-            window.update_sync_time(now)
-        except Exception as e:
-            logger.exception("Full sync error: %s", e)
-        finally:
-            loop.close()
+        _run_sync_in_thread(full=True)
 
     def quit_app():
         tray.tray.hide()

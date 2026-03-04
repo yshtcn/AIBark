@@ -4,7 +4,7 @@ from typing import Optional
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from ..models.db import MessageDB
+from models.db import MessageDB
 
 logger = logging.getLogger(__name__)
 router = APIRouter()

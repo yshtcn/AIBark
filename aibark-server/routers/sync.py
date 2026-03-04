@@ -4,8 +4,8 @@ from typing import Optional
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
-from ..core.key_resolver import resolve_key, KeyType
-from ..models.db import MessageDB
+from core.key_resolver import resolve_key, KeyType
+from models.db import MessageDB
 
 logger = logging.getLogger(__name__)
 router = APIRouter()

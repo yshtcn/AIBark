@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from ..core.config_manager import get_admin
+from core.config_manager import get_admin
 
 logger = logging.getLogger(__name__)
 

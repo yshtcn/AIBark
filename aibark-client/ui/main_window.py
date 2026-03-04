@@ -1,3 +1,4 @@
+import html as html_mod
 import logging
 import webbrowser
 from datetime import datetime
@@ -11,7 +12,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QAction
 
-from ..core.cache import LocalCache
+from core.cache import LocalCache
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,7 @@ class MessageItem(QWidget):
         layout.setContentsMargins(8, 6, 8, 6)
 
         header = QHBoxLayout()
-        title_text = self.msg.get("title", "(无标题)")
+        title_text = html_mod.escape(self.msg.get("title", "(无标题)"))
         self.title_label = QLabel(f"<b>{title_text}</b>")
         self.title_label.setWordWrap(True)
         header.addWidget(self.title_label, 1)
@@ -94,7 +95,7 @@ class MainWindow(QMainWindow):
         """Rebuild tabs from local cache."""
         current_group = None
         if self.tabs.currentIndex() >= 0:
-            current_group = self.tabs.tabText(self.tabs.currentIndex())
+            current_group = self.tabs.tabText(self.tabs.currentIndex()).split(" (")[0]
 
         self.tabs.clear()
         groups = self.cache.get_all_groups()

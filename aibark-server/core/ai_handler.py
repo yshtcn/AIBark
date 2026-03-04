@@ -2,9 +2,9 @@ import json
 import logging
 from typing import Any, Optional
 
-from .ai_client import call_ai_model
-from .ai_router import route_to_group, match_by_keywords
-from .config_manager import get_prompts, get_models_config
+from core.ai_client import call_ai_model
+from core.ai_router import route_to_group, match_by_keywords
+from core.config_manager import get_prompts, get_models_config
 
 logger = logging.getLogger(__name__)
 
