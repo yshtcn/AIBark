@@ -193,6 +193,9 @@ class MainWindow(QMainWindow):
         self.cache.mark_group_read(group_name)
         self.refresh_groups()
 
+    def set_sync_status(self, text: str):
+        self.last_sync_label.setText(text)
+
     def update_sync_time(self, time_str: str):
         self.last_sync_label.setText(f"最后同步: {time_str}")
         pending = self.cache.get_pending_count()

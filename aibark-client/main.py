@@ -90,7 +90,8 @@ def run_gui():
     window = MainWindow(cache)
     tray = SystemTray(app)
 
-    _active_threads: list[QThread] = []
+    _active_pairs: list[tuple[QThread, SyncWorker]] = []
+    _sync_running = False
 
     def toggle_window():
         if window.isVisible():
@@ -100,28 +101,46 @@ def run_gui():
             window.activateWindow()
 
     def _run_sync_in_thread(full: bool = False):
+        nonlocal _sync_running
+        if _sync_running:
+            logger.debug("Sync already in progress, skipping")
+            return
+        _sync_running = True
+        window.set_sync_status("同步中...")
+
         thread = QThread()
         worker = SyncWorker(sync_service, full=full)
         worker.moveToThread(thread)
 
+        pair = (thread, worker)
+        _active_pairs.append(pair)
+
         def on_finished(msgs):
+            nonlocal _sync_running
+            _sync_running = False
             window.refresh_groups()
             now = datetime.now().strftime("%H:%M:%S")
             window.update_sync_time(now)
             if msgs:
-                tray.show_notification("AIBark", f"收到 {len(msgs)} 条新消息")
+                completed = [m for m in msgs if m.get("status", "completed") == "completed"]
+                if completed:
+                    tray.show_notification("AIBark", f"收到 {len(completed)} 条新消息")
             groups = cache.get_all_groups()
             total_unread = sum(g.get("unread_count", 0) for g in groups)
             tray.set_unread_count(total_unread)
             thread.quit()
 
         def on_error(err):
+            nonlocal _sync_running
+            _sync_running = False
             logger.error("Sync thread error: %s", err)
+            window.set_sync_status(f"同步失败: {err[:40]}")
+            tray.show_notification("AIBark 同步失败", str(err)[:80])
             thread.quit()
 
         def on_thread_finished():
-            if thread in _active_threads:
-                _active_threads.remove(thread)
+            if pair in _active_pairs:
+                _active_pairs.remove(pair)
             thread.deleteLater()
 
         worker.finished.connect(on_finished)
@@ -129,7 +148,6 @@ def run_gui():
         thread.started.connect(worker.run)
         thread.finished.connect(on_thread_finished)
 
-        _active_threads.append(thread)
         thread.start()
 
     def do_sync():
