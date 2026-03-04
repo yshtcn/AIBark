@@ -8,6 +8,7 @@ from fastapi.responses import RedirectResponse
 from models.db import MessageDB
 from utils.first_run import check_first_run
 from core.async_processor import AsyncProcessor
+from core.notification_hub import NotificationHub
 from routers import bark, message, sync, mcp, admin
 from routers.admin_ui import router as admin_ui_router
 from routers.setup import router as setup_router, check_setup_status, is_setup_completed
@@ -28,12 +29,15 @@ async def lifespan(app: FastAPI):
     check_setup_status()
 
     db = MessageDB(data_dir=DATA_DIR)
-    processor = AsyncProcessor(db, config_dir=CONFIG_DIR)
+    hub = NotificationHub()
+    processor = AsyncProcessor(db, config_dir=CONFIG_DIR, hub=hub)
 
     bark.init_db(db)
     bark.init_processor(processor)
+    bark.init_hub(hub)
     message.init_db(db)
     sync.init_db(db)
+    sync.init_hub(hub)
     admin.init_db(db)
     admin.init_processor(processor)
 

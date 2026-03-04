@@ -15,6 +15,7 @@ router = APIRouter()
 
 _db: Optional[MessageDB] = None
 _processor = None
+_hub = None
 
 SENDER_PARAM_KEYS = {"level", "sound", "call", "badge", "icon", "image", "isArchive", "volume", "copy", "autoCopy", "action", "ciphertext"}
 
@@ -27,6 +28,11 @@ def init_db(db: MessageDB):
 def init_processor(processor):
     global _processor
     _processor = processor
+
+
+def init_hub(hub):
+    global _hub
+    _hub = hub
 
 
 def _build_message_url(msg_id: str) -> str:
@@ -140,6 +146,9 @@ async def _handle_push(key: str, params: dict[str, Any]) -> JSONResponse:
         push_params.pop("device_keys", None)
 
         result = await forward_to_bark_multi(server_targets, push_params)
+        if _hub:
+            for target_uk in target_user_keys:
+                _hub.notify(target_uk)
         return JSONResponse({"code": 200, "message": "success", "data": result})
 
     # ── AI enabled: async path ──

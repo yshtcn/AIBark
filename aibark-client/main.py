@@ -6,7 +6,7 @@ from pathlib import Path
 from datetime import datetime
 
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QTimer, QThread, Signal as QtSignal, QObject
+from PySide6.QtCore import QThread, Signal as QtSignal, QObject
 
 from core.cache import LocalCache
 from core.sync import SyncService
@@ -20,7 +20,8 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-SYNC_INTERVAL_MS = 5 * 60 * 1000  # 5 minutes
+LONG_POLL_TIMEOUT = 300
+RETRY_DELAY = 10
 
 
 def load_config() -> dict:
@@ -58,6 +59,71 @@ class SyncWorker(QObject):
             self.error.emit(str(e))
         finally:
             loop.close()
+
+
+class LongPollWorker(QObject):
+    """
+    Background worker that maintains a long-poll connection to the server.
+    Flow: long-poll (300s) → emit sync_needed → sync → reconnect.
+    On error: wait 10s → retry.
+    """
+    sync_needed = QtSignal()
+
+    def __init__(self, server_url: str, user_key: str):
+        super().__init__()
+        self.server_url = server_url.rstrip("/")
+        self.user_key = user_key
+        self._running = True
+        self._loop = None
+
+    def run(self):
+        self._loop = asyncio.new_event_loop()
+        try:
+            self._loop.run_until_complete(self._poll_loop())
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.exception("Long poll fatal: %s", e)
+        finally:
+            self._loop.close()
+            self._loop = None
+
+    async def _poll_loop(self):
+        import httpx
+
+        while self._running:
+            try:
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(LONG_POLL_TIMEOUT + 30, connect=15.0)
+                ) as client:
+                    resp = await client.get(
+                        f"{self.server_url}/sync/wait",
+                        params={
+                            "user_key": self.user_key,
+                            "timeout": LONG_POLL_TIMEOUT,
+                        },
+                    )
+                    data = resp.json()
+                    notified = data.get("data", {}).get("notified", False)
+                    if notified:
+                        logger.info("Server notification received, triggering sync")
+                    else:
+                        logger.debug("Long poll timeout, periodic sync")
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                if self._running:
+                    logger.warning("Long poll error: %s, retry in %ds", e, RETRY_DELAY)
+                    await asyncio.sleep(RETRY_DELAY)
+
+            if self._running:
+                self.sync_needed.emit()
+
+    def stop(self):
+        self._running = False
+        if self._loop and self._loop.is_running():
+            for task in asyncio.all_tasks(self._loop):
+                self._loop.call_soon_threadsafe(task.cancel)
 
 
 def run_gui():
@@ -156,7 +222,18 @@ def run_gui():
     def do_full_sync():
         _run_sync_in_thread(full=True)
 
+    # ── Long-poll background thread ──
+    poll_thread = QThread()
+    poll_worker = LongPollWorker(server_url, user_key)
+    poll_worker.moveToThread(poll_thread)
+    poll_worker.sync_needed.connect(do_sync)
+    poll_thread.started.connect(poll_worker.run)
+    _long_poll_ref = (poll_thread, poll_worker)
+
     def quit_app():
+        poll_worker.stop()
+        poll_thread.quit()
+        poll_thread.wait(3000)
         tray.tray.hide()
         app.quit()
 
@@ -167,12 +244,9 @@ def run_gui():
     window.sync_requested.connect(do_sync)
     window.full_sync_requested.connect(do_full_sync)
 
-    sync_timer = QTimer()
-    sync_timer.timeout.connect(do_sync)
-    sync_timer.start(SYNC_INTERVAL_MS)
-
     window.refresh_groups()
     do_sync()
+    poll_thread.start()
 
     sys.exit(app.exec())
 

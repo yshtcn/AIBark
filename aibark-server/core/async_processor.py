@@ -29,9 +29,10 @@ SENDER_PARAM_KEYS = {"level", "sound", "call", "badge", "icon", "image", "isArch
 
 
 class AsyncProcessor:
-    def __init__(self, db: MessageDB, config_dir: Optional[str] = None):
+    def __init__(self, db: MessageDB, config_dir: Optional[str] = None, hub=None):
         self.db = db
         self.config_dir = config_dir
+        self._hub = hub
         self._event = asyncio.Event()
         self._running = False
         self._task: Optional[asyncio.Task] = None
@@ -146,6 +147,8 @@ class AsyncProcessor:
             # ── Push to Bark ──
             await self._do_push(msg_id, push_params, server_targets)
 
+            self._notify_clients(user_key, key_type, user_ids)
+
         except Exception as e:
             logger.exception("Processing failed for message %s", msg_id)
             self.db.update_message_status(
@@ -153,6 +156,18 @@ class AsyncProcessor:
                 status=STATUS_FAILED,
                 error_message=str(e),
             )
+            self._notify_clients(user_key, key_type, user_ids)
+
+    def _notify_clients(self, user_key: str, key_type: str, user_ids: list):
+        if not self._hub:
+            return
+        self._hub.notify(user_key)
+        if key_type == "group" and user_ids:
+            users = get_users(self.config_dir)
+            for uid in user_ids:
+                ak = users.get(uid, {}).get("aibark_key")
+                if ak and ak != user_key:
+                    self._hub.notify(ak)
 
     async def _do_ai(
         self,
@@ -314,6 +329,10 @@ class AsyncProcessor:
         )
 
         await self._do_push(msg_id, push_params, server_targets)
+
+        user_key = msg.get("user_key", "")
+        if self._hub and user_key:
+            self._hub.notify(user_key)
 
     def _save_group_copies(
         self, msg: dict, user_ids: list, primary_user_key: str,

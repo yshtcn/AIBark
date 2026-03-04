@@ -5,17 +5,24 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
 from core.key_resolver import resolve_key, KeyType
+from core.notification_hub import NotificationHub
 from models.db import MessageDB
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 _db: Optional[MessageDB] = None
+_hub: Optional[NotificationHub] = None
 
 
 def init_db(db: MessageDB):
     global _db
     _db = db
+
+
+def init_hub(hub: NotificationHub):
+    global _hub
+    _hub = hub
 
 
 @router.get("/sync/messages")
@@ -134,5 +141,36 @@ async def sync_queue(
                 "processing": len(processing),
                 "failed": len(failed),
             },
+        },
+    })
+
+
+@router.get("/sync/wait")
+async def sync_wait(
+    user_key: str = Query(..., description="用户 key（AU_ 前缀）"),
+    timeout: int = Query(300, ge=10, le=600, description="长轮询超时秒数"),
+):
+    """
+    Long-poll endpoint. Blocks until a new message is ready for this user
+    or the timeout expires. Returns immediately with notified=true/false.
+    Client should sync after receiving either response, then reconnect.
+    """
+    if not _hub:
+        return JSONResponse({"code": 500, "message": "Hub not initialized"}, status_code=500)
+
+    resolved = resolve_key(user_key)
+    if resolved["key_type"] == KeyType.DEVICE:
+        return JSONResponse(
+            {"code": 400, "message": "long-poll requires AU_ or AG_ key"},
+            status_code=400,
+        )
+
+    notified = await _hub.wait(user_key, timeout=float(timeout))
+
+    return JSONResponse({
+        "code": 200,
+        "data": {
+            "notified": notified,
+            "active_waiters": _hub.active_waiters,
         },
     })
