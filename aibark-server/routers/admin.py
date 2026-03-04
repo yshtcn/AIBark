@@ -275,4 +275,70 @@ async def retry_all_failed(auth=Depends(_require_auth)):
     if _processor and count > 0:
         _processor.notify()
 
-    return JSONResponse({"code": 200, "message": f"{count} messages queued for retry"})
+    return JSONResponse({"code": 200, "message": f"{count} 条消息已加入重试队列"})
+
+
+@router.delete("/queue/{msg_id}")
+async def delete_queue_message(msg_id: str, auth=Depends(_require_auth)):
+    if isinstance(auth, JSONResponse):
+        return auth
+    if not _db:
+        return JSONResponse({"code": 500, "message": "DB not initialized"}, status_code=500)
+
+    if _db.delete_message(msg_id):
+        return JSONResponse({"code": 200, "message": "已删除"})
+    return JSONResponse({"code": 404, "message": "Message not found"}, status_code=404)
+
+
+@router.post("/queue/skip/{msg_id}")
+async def skip_ai_push_raw(msg_id: str, auth=Depends(_require_auth)):
+    """Skip AI processing: push the raw content directly."""
+    if isinstance(auth, JSONResponse):
+        return auth
+    if not _db or not _processor:
+        return JSONResponse({"code": 500, "message": "Service not ready"}, status_code=500)
+
+    msg = _db.get_message(msg_id)
+    if not msg:
+        return JSONResponse({"code": 404, "message": "Message not found"}, status_code=404)
+
+    await _processor.skip_and_push_raw(msg_id)
+    return JSONResponse({"code": 200, "message": "已跳过 AI，原文推送完成"})
+
+
+@router.post("/queue/edit/{msg_id}")
+async def edit_and_requeue(msg_id: str, request: Request, auth=Depends(_require_auth)):
+    """Edit message content and re-queue for processing."""
+    if isinstance(auth, JSONResponse):
+        return auth
+    if not _db:
+        return JSONResponse({"code": 500, "message": "DB not initialized"}, status_code=500)
+
+    msg = _db.get_message(msg_id)
+    if not msg:
+        return JSONResponse({"code": 404, "message": "Message not found"}, status_code=404)
+
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"code": 400, "message": "Invalid JSON"}, status_code=400)
+
+    _db.update_message_content(
+        msg_id,
+        title=data.get("title"),
+        body=data.get("body"),
+        group_name=data.get("group_name"),
+    )
+
+    action = data.get("action", "requeue")
+    if action == "requeue":
+        _db.increment_retry(msg_id)
+        if _processor:
+            _processor.notify()
+        return JSONResponse({"code": 200, "message": "已修改并重新排队"})
+    elif action == "skip":
+        if _processor:
+            await _processor.skip_and_push_raw(msg_id)
+        return JSONResponse({"code": 200, "message": "已修改并原文推送"})
+    else:
+        return JSONResponse({"code": 200, "message": "已修改（未重新处理）"})

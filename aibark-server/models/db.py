@@ -227,9 +227,68 @@ class MessageDB:
                 """UPDATE messages SET
                     retry_count = retry_count + 1,
                     status = ?,
+                    error_message = '',
                     updated_at = ?
                    WHERE id = ?""",
                 (STATUS_PENDING, now, msg_id),
+            )
+
+    def delete_message(self, msg_id: str) -> bool:
+        with self._connect() as conn:
+            cursor = conn.execute("DELETE FROM messages WHERE id = ?", (msg_id,))
+            return cursor.rowcount > 0
+
+    def recover_stuck_messages(self, timeout_seconds: float = 300):
+        """Reset messages stuck in 'processing' for longer than timeout."""
+        cutoff = time.time() - timeout_seconds
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """UPDATE messages SET status = ?, error_message = ?, updated_at = ?
+                   WHERE status = ? AND updated_at < ?""",
+                (
+                    STATUS_PENDING,
+                    "自动恢复：处理超时",
+                    time.time(),
+                    STATUS_PROCESSING,
+                    cutoff,
+                ),
+            )
+            if cursor.rowcount > 0:
+                import logging
+                logging.getLogger(__name__).warning(
+                    "Recovered %d stuck messages", cursor.rowcount,
+                )
+
+    def update_message_content(
+        self,
+        msg_id: str,
+        title: Optional[str] = None,
+        body: Optional[str] = None,
+        group_name: Optional[str] = None,
+    ):
+        """Admin edits message content before requeue."""
+        now = time.time()
+        updates = ["updated_at = ?"]
+        params: list = [now]
+        if title is not None:
+            updates.append("original_title = ?")
+            params.append(title)
+            updates.append("title = ?")
+            params.append(title)
+        if body is not None:
+            updates.append("original_body = ?")
+            params.append(body)
+            updates.append("body = ?")
+            params.append(body)
+        if group_name is not None:
+            updates.append("group_name = ?")
+            params.append(group_name)
+
+        params.append(msg_id)
+        with self._connect() as conn:
+            conn.execute(
+                f"UPDATE messages SET {', '.join(updates)} WHERE id = ?",
+                params,
             )
 
     # ── Query methods ──
