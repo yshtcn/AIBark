@@ -30,7 +30,17 @@ class MessageItem(QWidget):
         layout.setContentsMargins(8, 6, 8, 6)
 
         header = QHBoxLayout()
-        title_text = html_mod.escape(self.msg.get("title", "(无标题)"))
+
+        status = self.msg.get("status", "completed")
+        if status in ("pending", "processing"):
+            status_labels = {"pending": "待处理", "processing": "处理中"}
+            status_colors = {"pending": "#e67e22", "processing": "#3498db"}
+            badge = QLabel(f"[{status_labels.get(status, status)}]")
+            badge.setStyleSheet(f"color: {status_colors.get(status, '#888')}; font-size: 11px; font-weight: bold;")
+            header.addWidget(badge)
+
+        display_title = self.msg.get("title") or self.msg.get("original_title") or "(无标题)"
+        title_text = html_mod.escape(display_title)
         self.title_label = QLabel(f"<b>{title_text}</b>")
         self.title_label.setWordWrap(True)
         header.addWidget(self.title_label, 1)
@@ -43,14 +53,16 @@ class MessageItem(QWidget):
 
         layout.addLayout(header)
 
-        body_text = self.msg.get("body", "")
+        body_text = self.msg.get("body") or self.msg.get("original_body") or ""
         preview = body_text[:120] + "..." if len(body_text) > 120 else body_text
         self.body_label = QLabel(preview)
         self.body_label.setWordWrap(True)
         self.body_label.setStyleSheet("color: #555; font-size: 13px;")
         layout.addWidget(self.body_label)
 
-        if not self.msg.get("is_read"):
+        if status in ("pending", "processing"):
+            self.setStyleSheet("background-color: #fff8e6;")
+        elif not self.msg.get("is_read"):
             self.setStyleSheet("background-color: #f0f7ff;")
 
 
@@ -87,6 +99,10 @@ class MainWindow(QMainWindow):
         sync_btn.setFixedWidth(80)
         sync_btn.clicked.connect(self.sync_requested.emit)
         self.status_bar.addPermanentWidget(sync_btn)
+
+        self.pending_label = QLabel("")
+        self.pending_label.setStyleSheet("color: #e67e22; font-weight: bold;")
+        self.status_bar.addWidget(self.pending_label)
 
         self.last_sync_label = QLabel("尚未同步")
         self.status_bar.addWidget(self.last_sync_label)
@@ -179,6 +195,11 @@ class MainWindow(QMainWindow):
 
     def update_sync_time(self, time_str: str):
         self.last_sync_label.setText(f"最后同步: {time_str}")
+        pending = self.cache.get_pending_count()
+        if pending > 0:
+            self.pending_label.setText(f"{pending} 条待处理")
+        else:
+            self.pending_label.setText("")
 
     def closeEvent(self, event):
         event.ignore()

@@ -5,3 +5,31 @@ dist/
 build/
 *.db
 .env
+.env.*
+!.env.example
+
+# Secrets and credentials
+*-pass.txt
+*-password.txt
+*.pem
+*.key
+credentials.json
+secrets.json
+*_secret*
+
+# Runtime data
+data/
+config/
+!config-sample/
+!config/*.example.*
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo

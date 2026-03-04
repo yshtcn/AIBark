@@ -9,18 +9,24 @@ from core.config_manager import (
     get_admin, get_users, get_groups, get_prompts, get_models_config,
     save_config, reload_config,
 )
-from models.db import MessageDB
+from models.db import MessageDB, STATUS_PENDING
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin")
 
 _db: Optional[MessageDB] = None
+_processor = None
 _sessions: dict[str, dict] = {}
 
 
 def init_db(db: MessageDB):
     global _db
     _db = db
+
+
+def init_processor(processor):
+    global _processor
+    _processor = processor
 
 
 def _verify_token(authorization: str = Header(None)) -> bool:
@@ -187,6 +193,7 @@ async def update_settings(request: Request, auth=Depends(_require_auth)):
 async def list_messages(
     user_key: Optional[str] = None,
     group: Optional[str] = None,
+    status: Optional[str] = None,
     limit: int = 100,
     auth=Depends(_require_auth),
 ):
@@ -195,6 +202,77 @@ async def list_messages(
     if not _db:
         return JSONResponse({"code": 500, "message": "DB not initialized"}, status_code=500)
 
-    messages = _db.get_all_messages(user_key=user_key, group_name=group, limit=limit)
+    messages = _db.get_all_messages(
+        user_key=user_key, group_name=group, status=status, limit=limit,
+    )
 
     return JSONResponse({"code": 200, "data": messages, "count": len(messages)})
+
+
+# ── Queue management ──
+
+@router.get("/queue/stats")
+async def queue_stats(auth=Depends(_require_auth)):
+    if isinstance(auth, JSONResponse):
+        return auth
+    if not _db:
+        return JSONResponse({"code": 500, "message": "DB not initialized"}, status_code=500)
+
+    stats = _db.get_queue_stats()
+    return JSONResponse({"code": 200, "data": stats})
+
+
+@router.get("/queue/messages")
+async def queue_messages(
+    status: Optional[str] = None,
+    push_status: Optional[str] = None,
+    limit: int = 50,
+    auth=Depends(_require_auth),
+):
+    if isinstance(auth, JSONResponse):
+        return auth
+    if not _db:
+        return JSONResponse({"code": 500, "message": "DB not initialized"}, status_code=500)
+
+    messages = _db.get_messages_by_status(
+        status=status, push_status=push_status, limit=limit,
+    )
+    return JSONResponse({"code": 200, "data": messages, "count": len(messages)})
+
+
+@router.post("/queue/retry/{msg_id}")
+async def retry_message(msg_id: str, auth=Depends(_require_auth)):
+    if isinstance(auth, JSONResponse):
+        return auth
+    if not _db:
+        return JSONResponse({"code": 500, "message": "DB not initialized"}, status_code=500)
+
+    msg = _db.get_message(msg_id)
+    if not msg:
+        return JSONResponse({"code": 404, "message": "Message not found"}, status_code=404)
+
+    _db.increment_retry(msg_id)
+    if _processor:
+        _processor.notify()
+
+    return JSONResponse({"code": 200, "message": "Retry queued"})
+
+
+@router.post("/queue/retry-all")
+async def retry_all_failed(auth=Depends(_require_auth)):
+    if isinstance(auth, JSONResponse):
+        return auth
+    if not _db:
+        return JSONResponse({"code": 500, "message": "DB not initialized"}, status_code=500)
+
+    from models.db import STATUS_FAILED
+    failed = _db.get_messages_by_status(status=STATUS_FAILED, limit=500)
+    count = 0
+    for msg in failed:
+        _db.increment_retry(msg["id"])
+        count += 1
+
+    if _processor and count > 0:
+        _processor.notify()
+
+    return JSONResponse({"code": 200, "message": f"{count} messages queued for retry"})

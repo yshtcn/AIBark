@@ -25,6 +25,11 @@ class LocalCache:
                     title TEXT NOT NULL DEFAULT '',
                     subtitle TEXT NOT NULL DEFAULT '',
                     body TEXT NOT NULL DEFAULT '',
+                    original_title TEXT NOT NULL DEFAULT '',
+                    original_body TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'completed',
+                    push_status TEXT NOT NULL DEFAULT 'sent',
+                    ai_processed INTEGER NOT NULL DEFAULT 1,
                     created_at REAL NOT NULL,
                     server_url TEXT NOT NULL DEFAULT '',
                     is_read INTEGER NOT NULL DEFAULT 0
@@ -45,7 +50,23 @@ class LocalCache:
                     ON messages(group_name, created_at);
                 CREATE INDEX IF NOT EXISTS idx_msg_user
                     ON messages(user_key, created_at);
+                CREATE INDEX IF NOT EXISTS idx_msg_status
+                    ON messages(status);
             """)
+            self._migrate_db(conn)
+
+    def _migrate_db(self, conn):
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(messages)").fetchall()}
+        migrations = {
+            "original_title": "TEXT NOT NULL DEFAULT ''",
+            "original_body": "TEXT NOT NULL DEFAULT ''",
+            "status": "TEXT NOT NULL DEFAULT 'completed'",
+            "push_status": "TEXT NOT NULL DEFAULT 'sent'",
+            "ai_processed": "INTEGER NOT NULL DEFAULT 1",
+        }
+        for col_name, col_def in migrations.items():
+            if col_name not in columns:
+                conn.execute(f"ALTER TABLE messages ADD COLUMN {col_name} {col_def}")
 
     @contextmanager
     def _connect(self):
@@ -62,13 +83,20 @@ class LocalCache:
             for msg in messages:
                 conn.execute(
                     """INSERT OR REPLACE INTO messages
-                       (id, user_key, group_name, title, subtitle, body, created_at, server_url, is_read)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?,
+                       (id, user_key, group_name, title, subtitle, body,
+                        original_title, original_body,
+                        status, push_status, ai_processed,
+                        created_at, server_url, is_read)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                                COALESCE((SELECT is_read FROM messages WHERE id = ?), 0))""",
                     (
                         msg["id"], msg.get("user_key", ""), msg.get("group_name", ""),
                         msg.get("title", ""), msg.get("subtitle", ""),
-                        msg.get("body", ""), msg.get("created_at", 0),
+                        msg.get("body", ""),
+                        msg.get("original_title", ""), msg.get("original_body", ""),
+                        msg.get("status", "completed"), msg.get("push_status", "sent"),
+                        1 if msg.get("ai_processed", True) else 0,
+                        msg.get("created_at", 0),
                         msg.get("server_url", ""), msg["id"],
                     ),
                 )
@@ -138,6 +166,13 @@ class LocalCache:
                 "INSERT OR REPLACE INTO sync_state (user_key, last_sync_time) VALUES (?, ?)",
                 (user_key, sync_time),
             )
+
+    def get_pending_count(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) as cnt FROM messages WHERE status IN ('pending', 'processing')"
+            ).fetchone()
+            return row["cnt"] if row else 0
 
     def clear_all(self):
         """Full reset for full sync."""

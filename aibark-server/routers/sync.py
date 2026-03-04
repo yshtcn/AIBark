@@ -23,12 +23,16 @@ async def sync_messages(
     user_key: str = Query(..., description="用户 key（AU_ 前缀）"),
     since: Optional[float] = Query(None, description="Unix 时间戳，仅返回此时间之后的消息"),
     group: Optional[str] = Query(None, description="仅同步指定 group 的消息"),
+    status: Optional[str] = Query(None, description="按状态筛选：pending/processing/completed/failed"),
+    include_pending: bool = Query(False, description="是否包含待处理的消息"),
     limit: int = Query(500, ge=1, le=5000, description="最大返回条数"),
 ):
     """
     Incremental sync endpoint for desktop/CLI clients.
     - If `since` is provided, returns messages created after that timestamp.
     - If `since` is omitted, returns all messages (full sync).
+    - If `include_pending` is true, also returns pending/processing messages.
+    - If `status` is set, only returns messages with that status.
     """
     if not _db:
         return JSONResponse({"code": 500, "message": "DB not initialized"}, status_code=500)
@@ -40,10 +44,29 @@ async def sync_messages(
             status_code=400,
         )
 
-    if since is not None:
-        messages = _db.get_messages_since(user_key, since=since, group_name=group, limit=limit)
+    if status:
+        messages = _db.get_messages_since(
+            user_key, since=since, group_name=group, status=status, limit=limit,
+        )
+    elif since is not None:
+        messages = _db.get_messages_since(
+            user_key, since=since, group_name=group, limit=limit,
+        )
     else:
         messages = _db.get_all_messages(user_key, group_name=group, limit=limit)
+
+    if include_pending and not status:
+        pending = _db.get_messages_since(
+            user_key, since=since, group_name=group, status="pending", limit=limit,
+        )
+        processing = _db.get_messages_since(
+            user_key, since=since, group_name=group, status="processing", limit=limit,
+        )
+        existing_ids = {m["id"] for m in messages}
+        for m in pending + processing:
+            if m["id"] not in existing_ids:
+                messages.append(m)
+        messages.sort(key=lambda x: x.get("created_at", 0), reverse=True)
 
     groups_set = sorted({m["group_name"] for m in messages if m.get("group_name")})
 
@@ -79,3 +102,37 @@ async def sync_groups(
     sorted_groups = sorted(groups_info.values(), key=lambda x: x["latest_at"], reverse=True)
 
     return JSONResponse({"code": 200, "data": sorted_groups})
+
+
+@router.get("/sync/queue")
+async def sync_queue(
+    user_key: str = Query(..., description="用户 key（AU_ 前缀）"),
+):
+    """Return pending/processing messages for a user (for Windows client status display)."""
+    if not _db:
+        return JSONResponse({"code": 500, "message": "DB not initialized"}, status_code=500)
+
+    resolved = resolve_key(user_key)
+    if resolved["key_type"] == KeyType.DEVICE:
+        return JSONResponse(
+            {"code": 400, "message": "sync requires AU_ or AG_ key"},
+            status_code=400,
+        )
+
+    pending = _db.get_messages_since(user_key, status="pending", limit=50)
+    processing = _db.get_messages_since(user_key, status="processing", limit=50)
+    failed = _db.get_messages_since(user_key, status="failed", limit=50)
+
+    return JSONResponse({
+        "code": 200,
+        "data": {
+            "pending": pending,
+            "processing": processing,
+            "failed": failed,
+            "counts": {
+                "pending": len(pending),
+                "processing": len(processing),
+                "failed": len(failed),
+            },
+        },
+    })

@@ -23,18 +23,21 @@ class SyncService:
         self.on_new_messages = on_new_messages
 
     async def sync_incremental(self) -> list[dict]:
-        """Pull new messages since last sync."""
+        """Pull new messages since last sync, including pending ones."""
         since = self.cache.get_last_sync_time(self.user_key)
-        messages = await self._fetch_messages(since=since)
+        messages = await self._fetch_messages(since=since, include_pending=True)
 
         if messages:
             self.cache.upsert_messages(messages)
             now = time.time()
             self.cache.set_last_sync_time(self.user_key, now)
-            logger.info("Incremental sync: %d new messages", len(messages))
 
-            if self.on_new_messages:
-                self.on_new_messages(messages)
+            completed = [m for m in messages if m.get("status", "completed") == "completed"]
+            pending = [m for m in messages if m.get("status") in ("pending", "processing")]
+            logger.info("Incremental sync: %d completed, %d pending", len(completed), len(pending))
+
+            if self.on_new_messages and completed:
+                self.on_new_messages(completed)
 
         return messages
 
@@ -59,6 +62,7 @@ class SyncService:
         since: Optional[float] = None,
         group: Optional[str] = None,
         limit: int = 500,
+        include_pending: bool = False,
     ) -> list[dict]:
         url = f"{self.server_url}/sync/messages"
         params: dict = {"user_key": self.user_key, "limit": limit}
@@ -66,6 +70,8 @@ class SyncService:
             params["since"] = since
         if group:
             params["group"] = group
+        if include_pending:
+            params["include_pending"] = "true"
 
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
