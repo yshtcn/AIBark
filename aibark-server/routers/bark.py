@@ -6,9 +6,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from core.key_resolver import resolve_key, KeyType
-from core.bark_client import forward_to_bark
+from core.bark_client import forward_to_bark, forward_to_bark_multi
 from core.config_manager import get_admin, get_users
-from models.db import MessageDB, PUSH_SKIPPED
+from models.db import MessageDB
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -68,7 +68,6 @@ async def _handle_push(key: str, params: dict[str, Any]) -> JSONResponse:
 
     skip_ai = str(params.pop("ai", "1")) == "0"
     use_history = str(params.pop("ai_history", "0")) == "1"
-    params.pop("ai_tools", None)
 
     # Direct device key: passthrough to Bark, no AI
     if key_type == KeyType.DEVICE:
@@ -77,13 +76,8 @@ async def _handle_push(key: str, params: dict[str, Any]) -> JSONResponse:
         result = await forward_to_bark(bark_server, [key], params)
         return JSONResponse({"code": 200, "message": "success", "data": result})
 
-    device_keys = resolved.get("device_keys", [])
-    bark_server = resolved.get("bark_server", "")
-    if not bark_server:
-        admin = get_admin()
-        bark_server = admin.get("bark_server", "https://api.day.app")
-
-    if not device_keys:
+    server_targets = resolved.get("server_targets", {})
+    if not server_targets:
         return JSONResponse(
             {"code": 400, "message": "No device keys found for this key"},
             status_code=400,
@@ -145,19 +139,18 @@ async def _handle_push(key: str, params: dict[str, Any]) -> JSONResponse:
         push_params.pop("device_key", None)
         push_params.pop("device_keys", None)
 
-        result = await forward_to_bark(bark_server, device_keys, push_params)
+        result = await forward_to_bark_multi(server_targets, push_params)
         return JSONResponse({"code": 200, "message": "success", "data": result})
 
     # ── AI enabled: async path ──
     if _db and _processor:
         processing_context = {
-            "device_keys": device_keys,
-            "bark_server": bark_server,
+            "server_targets": server_targets,
             "sender_params": sender_params,
             "skip_ai": False,
             "use_history": use_history,
             "specified_group": specified_group,
-            "key_type": key_type.value if hasattr(key_type, 'value') else str(key_type),
+            "key_type": str(key_type),
             "original_key": resolved.get("original_key", key),
             "user_data": resolved.get("user_data", {}),
             "user_ids": resolved.get("user_ids", []),
@@ -165,7 +158,7 @@ async def _handle_push(key: str, params: dict[str, Any]) -> JSONResponse:
             "extra_params": {
                 k: v for k, v in params.items()
                 if k not in ("title", "subtitle", "body", "group",
-                             "device_key", "device_keys", "ai", "ai_history", "ai_tools")
+                             "device_key", "device_keys", "ai", "ai_history")
                 and k not in SENDER_PARAM_KEYS
             },
         }
@@ -190,7 +183,7 @@ async def _handle_push(key: str, params: dict[str, Any]) -> JSONResponse:
     push_params.setdefault("group", "general")
     push_params.pop("device_key", None)
     push_params.pop("device_keys", None)
-    result = await forward_to_bark(bark_server, device_keys, push_params)
+    result = await forward_to_bark_multi(server_targets, push_params)
     return JSONResponse({"code": 200, "message": "success", "data": result})
 
 

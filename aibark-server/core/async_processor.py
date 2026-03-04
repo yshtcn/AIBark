@@ -17,7 +17,7 @@ from models.db import (
 )
 from core.ai_router import route_message, route_message_ai
 from core.ai_handler import handle_message
-from core.bark_client import forward_to_bark
+from core.bark_client import forward_to_bark, forward_to_bark_multi
 from core.config_manager import get_admin, get_users
 
 logger = logging.getLogger(__name__)
@@ -91,8 +91,6 @@ class AsyncProcessor:
             raw_title = msg.get("original_title", "")
             raw_subtitle = context.get("raw_subtitle", "")
             raw_body = msg.get("original_body", "")
-            device_keys = context.get("device_keys", [])
-            bark_server = context.get("bark_server", "")
             sender_params = context.get("sender_params", {})
             skip_ai = context.get("skip_ai", False)
             use_history = context.get("use_history", False)
@@ -101,6 +99,14 @@ class AsyncProcessor:
             user_key = msg.get("user_key", "")
             key_type = context.get("key_type", "")
             user_ids = context.get("user_ids", [])
+
+            # Backward compat: old messages have device_keys+bark_server, new ones have server_targets
+            server_targets = context.get("server_targets", {})
+            if not server_targets:
+                old_keys = context.get("device_keys", [])
+                old_server = context.get("bark_server", "")
+                if old_keys and old_server:
+                    server_targets = {old_server: old_keys}
 
             # ── AI Processing ──
             if skip_ai:
@@ -138,7 +144,7 @@ class AsyncProcessor:
                 )
 
             # ── Push to Bark ──
-            await self._do_push(msg_id, push_params, device_keys, bark_server)
+            await self._do_push(msg_id, push_params, server_targets)
 
         except Exception as e:
             logger.exception("Processing failed for message %s", msg_id)
@@ -173,7 +179,11 @@ class AsyncProcessor:
 
         history = None
         if use_history:
-            history = self.db.get_recent_history(user_key, count=20)
+            history = self.db.get_recent_history(
+                user_key,
+                group_name=bark_group or handler_group,
+                count=20,
+            )
 
         ai_result = await handle_message(
             handler_group=handler_group,
@@ -225,7 +235,7 @@ class AsyncProcessor:
 
     async def _do_push(
         self, msg_id: str, push_params: dict,
-        device_keys: list, bark_server: str,
+        server_targets: dict[str, list[str]],
     ):
         msg_url = self._build_message_url(msg_id)
         if msg_url:
@@ -234,7 +244,7 @@ class AsyncProcessor:
         push_params.pop("device_key", None)
         push_params.pop("device_keys", None)
 
-        if not device_keys or not bark_server:
+        if not server_targets:
             self.db.update_message_status(
                 msg_id, push_status=PUSH_FAILED,
                 error_message="No device keys or bark server",
@@ -242,9 +252,20 @@ class AsyncProcessor:
             return
 
         try:
-            await forward_to_bark(bark_server, device_keys, push_params)
-            self.db.update_message_status(msg_id, push_status=PUSH_SENT)
-            logger.info("Pushed message %s to %d devices", msg_id, len(device_keys))
+            total_keys = sum(len(keys) for keys in server_targets.values())
+            results = await forward_to_bark_multi(server_targets, push_params)
+            failures = [r for r in results if not r.get("success")]
+            if failures:
+                logger.warning("Push partially failed for %s: %d/%d failed",
+                               msg_id, len(failures), len(results))
+                self.db.update_message_status(
+                    msg_id, push_status=PUSH_SENT,
+                    error_message=f"{len(failures)}/{len(results)} server(s) failed",
+                )
+            else:
+                self.db.update_message_status(msg_id, push_status=PUSH_SENT)
+                logger.info("Pushed message %s to %d devices across %d servers",
+                            msg_id, total_keys, len(server_targets))
         except Exception as e:
             logger.exception("Push failed for %s: %s", msg_id, e)
             self.db.update_message_status(
@@ -261,10 +282,15 @@ class AsyncProcessor:
         raw_title = msg.get("original_title", "")
         raw_subtitle = context.get("raw_subtitle", "")
         raw_body = msg.get("original_body", "")
-        device_keys = context.get("device_keys", [])
-        bark_server = context.get("bark_server", "")
         sender_params = context.get("sender_params", {})
         specified_group = context.get("specified_group")
+
+        server_targets = context.get("server_targets", {})
+        if not server_targets:
+            old_keys = context.get("device_keys", [])
+            old_server = context.get("bark_server", "")
+            if old_keys and old_server:
+                server_targets = {old_server: old_keys}
 
         push_params, group, _ = self._build_raw_params(
             raw_title, raw_subtitle, raw_body, sender_params, specified_group,
@@ -287,7 +313,7 @@ class AsyncProcessor:
             status=STATUS_COMPLETED,
         )
 
-        await self._do_push(msg_id, push_params, device_keys, bark_server)
+        await self._do_push(msg_id, push_params, server_targets)
 
     def _save_group_copies(
         self, msg: dict, user_ids: list, primary_user_key: str,

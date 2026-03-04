@@ -88,6 +88,25 @@ async def _push_single(
         return {"success": False, "error": str(e), "device_key": device_key}
 
 
+async def forward_to_bark_multi(
+    server_targets: dict[str, list[str]],
+    params: dict[str, Any],
+    timeout: float = DEFAULT_TIMEOUT,
+) -> list[dict]:
+    """
+    Push to multiple Bark servers, each with their own device keys.
+    server_targets: {"https://server1": ["key1"], "https://server2": ["key2"]}
+    """
+    if not server_targets:
+        return [{"success": False, "error": "No targets configured"}]
+
+    results = []
+    for server, keys in server_targets.items():
+        server_results = await forward_to_bark(server, keys, params, timeout)
+        results.extend(server_results)
+    return results
+
+
 async def proxy_raw_request(
     bark_server: str,
     path: str,

@@ -417,13 +417,15 @@ class MessageDB:
             return [dict(r) for r in rows]
 
     def get_recent_history(
-        self, user_key: str, count: int = 20
+        self, user_key: str, group_name: Optional[str] = None, count: int = 20
     ) -> list[dict]:
+        query = "SELECT * FROM messages WHERE user_key = ? AND status = ?"
+        params: list = [user_key, STATUS_COMPLETED]
+        if group_name:
+            query += " AND group_name = ?"
+            params.append(group_name)
+        query += " ORDER BY created_at DESC LIMIT ?"
+        params.append(count)
         with self._connect() as conn:
-            rows = conn.execute(
-                """SELECT * FROM messages
-                   WHERE user_key = ? AND status = ?
-                   ORDER BY created_at DESC LIMIT ?""",
-                (user_key, STATUS_COMPLETED, count),
-            ).fetchall()
+            rows = conn.execute(query, params).fetchall()
             return [dict(r) for r in rows]

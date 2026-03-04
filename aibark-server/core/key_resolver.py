@@ -31,73 +31,72 @@ def extract_device_key_from_url(bark_url: str) -> Optional[str]:
     return parts[0] if parts and parts[0] else None
 
 
+def _build_server_targets(bark_urls: list[str]) -> dict[str, list[str]]:
+    """
+    Group device keys by their Bark server origin.
+    Returns: {"https://server1": ["key1", "key2"], "https://server2": ["key3"]}
+    """
+    targets: dict[str, list[str]] = {}
+    for url in bark_urls:
+        dk = extract_device_key_from_url(url)
+        if not dk:
+            continue
+        parsed = urlparse(url)
+        server = f"{parsed.scheme}://{parsed.netloc}"
+        targets.setdefault(server, []).append(dk)
+    return targets
+
+
 def resolve_user_key(user_key: str, config_dir: Optional[str] = None) -> dict:
     """
-    Resolve an AU_ user key to user info and device keys.
-    Returns: {"user_id": str, "device_keys": list[str], "bark_server": str}
+    Resolve an AU_ user key to user info and device keys grouped by server.
     """
     users = get_users(config_dir)
     for user_id, user_data in users.items():
         if user_data.get("aibark_key") == user_key:
             bark_urls = user_data.get("bark_url", [])
-            device_keys = []
-            bark_server = ""
-            for url in bark_urls:
-                dk = extract_device_key_from_url(url)
-                if dk:
-                    device_keys.append(dk)
-                if not bark_server:
-                    parsed = urlparse(url)
-                    bark_server = f"{parsed.scheme}://{parsed.netloc}"
+            server_targets = _build_server_targets(bark_urls)
             return {
                 "user_id": user_id,
-                "device_keys": device_keys,
-                "bark_server": bark_server,
+                "server_targets": server_targets,
                 "user_data": user_data,
             }
 
     logger.warning("User key not found: %s", user_key)
-    return {"user_id": None, "device_keys": [], "bark_server": "", "user_data": {}}
+    return {"user_id": None, "server_targets": {}, "user_data": {}}
 
 
 def resolve_group_key(group_key: str, config_dir: Optional[str] = None) -> dict:
     """
-    Resolve an AG_ group key to all member device keys.
-    Returns: {"group_id": str, "device_keys": list[str], "bark_server": str, "user_ids": list[str]}
+    Resolve an AG_ group key to all member device keys grouped by server.
     """
     groups = get_groups(config_dir)
     for group_id, group_data in groups.items():
         if group_data.get("aibark_key") == group_key:
             user_ids = group_data.get("user_ids", [])
-            all_device_keys = []
-            bark_server = ""
+            server_targets: dict[str, list[str]] = {}
             users = get_users(config_dir)
             for uid in user_ids:
                 user_data = users.get(uid, {})
-                for url in user_data.get("bark_url", []):
-                    dk = extract_device_key_from_url(url)
-                    if dk:
-                        all_device_keys.append(dk)
-                    if not bark_server:
-                        parsed = urlparse(url)
-                        bark_server = f"{parsed.scheme}://{parsed.netloc}"
+                user_targets = _build_server_targets(user_data.get("bark_url", []))
+                for server, keys in user_targets.items():
+                    server_targets.setdefault(server, []).extend(keys)
 
             return {
                 "group_id": group_id,
-                "device_keys": all_device_keys,
-                "bark_server": bark_server,
+                "server_targets": server_targets,
                 "user_ids": user_ids,
                 "group_data": group_data,
             }
 
     logger.warning("Group key not found: %s", group_key)
-    return {"group_id": None, "device_keys": [], "bark_server": "", "user_ids": [], "group_data": {}}
+    return {"group_id": None, "server_targets": {}, "user_ids": [], "group_data": {}}
 
 
 def resolve_key(key: str, config_dir: Optional[str] = None) -> dict:
     """
     Resolve any key type to target information.
-    Returns a dict with key_type + resolved device_keys.
+    Returns a dict with key_type + server_targets (server → device_keys mapping).
     """
     key_type = detect_key_type(key)
 
@@ -116,6 +115,5 @@ def resolve_key(key: str, config_dir: Optional[str] = None) -> dict:
     return {
         "key_type": KeyType.DEVICE,
         "original_key": key,
-        "device_keys": [key],
-        "bark_server": "",
+        "server_targets": {},
     }
