@@ -2,68 +2,201 @@ import html as html_mod
 import logging
 import webbrowser
 from datetime import datetime
-from typing import Optional
 
 from PySide6.QtWidgets import (
     QMainWindow, QTabWidget, QWidget, QVBoxLayout, QHBoxLayout,
     QListWidget, QListWidgetItem, QLabel, QPushButton, QStatusBar,
-    QMenu,
+    QMenu, QFrame,
 )
-from PySide6.QtCore import Qt, Signal, QTimer
-from PySide6.QtGui import QAction
+from PySide6.QtCore import Qt, Signal, QSize
+from PySide6.QtGui import QAction, QPalette, QColor
 
 from core.cache import LocalCache
 
 logger = logging.getLogger(__name__)
 
+DARK_STYLESHEET = """
+QMainWindow {
+    background-color: #1e1e2e;
+}
+QTabWidget::pane {
+    border: none;
+    background-color: #1e1e2e;
+}
+QTabBar::tab {
+    background: #2a2a3d;
+    color: #a0a0b8;
+    padding: 8px 18px;
+    margin-right: 2px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    font-size: 13px;
+}
+QTabBar::tab:selected {
+    background: #1e1e2e;
+    color: #e0e0f0;
+    border-bottom: 2px solid #7c6fe0;
+}
+QTabBar::tab:hover:!selected {
+    background: #33334a;
+    color: #c0c0d8;
+}
+QListWidget {
+    background-color: #1e1e2e;
+    border: none;
+    outline: none;
+}
+QListWidget::item {
+    border-bottom: 1px solid #2a2a3d;
+    padding: 0px;
+}
+QListWidget::item:selected {
+    background-color: #2d2d44;
+}
+QListWidget::item:hover {
+    background-color: #262640;
+}
+QStatusBar {
+    background-color: #16162a;
+    color: #8888a8;
+    border-top: 1px solid #2a2a3d;
+    font-size: 12px;
+    padding: 2px 8px;
+}
+QStatusBar QLabel {
+    color: #8888a8;
+    font-size: 12px;
+}
+QPushButton#syncBtn {
+    background: #7c6fe0;
+    color: #fff;
+    border: none;
+    border-radius: 4px;
+    padding: 4px 14px;
+    font-size: 12px;
+    font-weight: bold;
+}
+QPushButton#syncBtn:hover {
+    background: #9082f0;
+}
+QPushButton#syncBtn:pressed {
+    background: #5e52c0;
+}
+QMenu {
+    background-color: #2a2a3d;
+    color: #d0d0e0;
+    border: 1px solid #3a3a55;
+    padding: 4px 0px;
+}
+QMenu::item {
+    padding: 6px 24px;
+}
+QMenu::item:selected {
+    background-color: #3a3a55;
+}
+QScrollBar:vertical {
+    background: #1e1e2e;
+    width: 8px;
+    margin: 0;
+}
+QScrollBar::handle:vertical {
+    background: #3a3a55;
+    min-height: 30px;
+    border-radius: 4px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #4a4a65;
+}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+"""
 
-class MessageItem(QWidget):
-    """Custom widget for a single message in the list."""
+
+class MessageCard(QFrame):
+    """A styled message card widget."""
 
     def __init__(self, msg: dict, parent=None):
         super().__init__(parent)
         self.msg = msg
+        self.setObjectName("messageCard")
         self._init_ui()
 
     def _init_ui(self):
+        status = self.msg.get("status", "completed")
+        is_unread = not self.msg.get("is_read")
+
+        if status in ("pending", "processing"):
+            bg = "#2a2518"
+            border_color = "#5a4a20"
+        elif is_unread:
+            bg = "#1e2640"
+            border_color = "#2e3a5a"
+        else:
+            bg = "transparent"
+            border_color = "transparent"
+
+        self.setStyleSheet(f"""
+            #messageCard {{
+                background-color: {bg};
+                border-left: 3px solid {border_color};
+                padding: 0px;
+                margin: 0px;
+            }}
+        """)
+
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(8, 6, 8, 6)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(4)
 
         header = QHBoxLayout()
+        header.setSpacing(8)
 
-        status = self.msg.get("status", "completed")
         if status in ("pending", "processing"):
             status_labels = {"pending": "待处理", "processing": "处理中"}
-            status_colors = {"pending": "#e67e22", "processing": "#3498db"}
-            badge = QLabel(f"[{status_labels.get(status, status)}]")
-            badge.setStyleSheet(f"color: {status_colors.get(status, '#888')}; font-size: 11px; font-weight: bold;")
+            status_colors = {"pending": "#e8a838", "processing": "#58a8e8"}
+            badge = QLabel(status_labels.get(status, status))
+            badge.setStyleSheet(f"""
+                background-color: {status_colors.get(status, '#555')}30;
+                color: {status_colors.get(status, '#888')};
+                font-size: 10px;
+                font-weight: bold;
+                padding: 1px 6px;
+                border-radius: 3px;
+                border: 1px solid {status_colors.get(status, '#555')}50;
+            """)
+            badge.setFixedHeight(18)
             header.addWidget(badge)
 
         display_title = self.msg.get("title") or self.msg.get("original_title") or "(无标题)"
         title_text = html_mod.escape(display_title)
-        self.title_label = QLabel(f"<b>{title_text}</b>")
+        title_color = "#e0e0f0" if is_unread else "#b0b0c8"
+        self.title_label = QLabel(title_text)
         self.title_label.setWordWrap(True)
+        self.title_label.setStyleSheet(f"""
+            color: {title_color};
+            font-size: 14px;
+            font-weight: {'bold' if is_unread else 'normal'};
+        """)
         header.addWidget(self.title_label, 1)
 
         ts = self.msg.get("created_at", 0)
         time_str = datetime.fromtimestamp(ts).strftime("%m-%d %H:%M") if ts else ""
         self.time_label = QLabel(time_str)
-        self.time_label.setStyleSheet("color: #888; font-size: 12px;")
+        self.time_label.setStyleSheet("color: #606080; font-size: 11px;")
+        self.time_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         header.addWidget(self.time_label)
 
         layout.addLayout(header)
 
         body_text = self.msg.get("body") or self.msg.get("original_body") or ""
-        preview = body_text[:120] + "..." if len(body_text) > 120 else body_text
-        self.body_label = QLabel(preview)
-        self.body_label.setWordWrap(True)
-        self.body_label.setStyleSheet("color: #555; font-size: 13px;")
-        layout.addWidget(self.body_label)
-
-        if status in ("pending", "processing"):
-            self.setStyleSheet("background-color: #fff8e6;")
-        elif not self.msg.get("is_read"):
-            self.setStyleSheet("background-color: #f0f7ff;")
+        if body_text:
+            preview = body_text[:150] + "..." if len(body_text) > 150 else body_text
+            preview = preview.replace("\n", " ")
+            self.body_label = QLabel(preview)
+            self.body_label.setWordWrap(True)
+            self.body_label.setStyleSheet("color: #7878a0; font-size: 12px; line-height: 1.4;")
+            layout.addWidget(self.body_label)
 
 
 class MainWindow(QMainWindow):
@@ -76,7 +209,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("AIBark")
         self.setMinimumSize(480, 640)
         self.resize(520, 720)
-
+        self.setStyleSheet(DARK_STYLESHEET)
         self._init_ui()
 
     def _init_ui(self):
@@ -84,10 +217,12 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
         self.tabs = QTabWidget()
         self.tabs.setTabPosition(QTabWidget.TabPosition.North)
         self.tabs.setMovable(True)
+        self.tabs.setDocumentMode(True)
         self.tabs.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tabs.tabBar().customContextMenuRequested.connect(self._on_tab_context_menu)
         layout.addWidget(self.tabs)
@@ -95,17 +230,19 @@ class MainWindow(QMainWindow):
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
 
-        sync_btn = QPushButton("立即同步")
-        sync_btn.setFixedWidth(80)
-        sync_btn.clicked.connect(self.sync_requested.emit)
-        self.status_bar.addPermanentWidget(sync_btn)
-
         self.pending_label = QLabel("")
-        self.pending_label.setStyleSheet("color: #e67e22; font-weight: bold;")
+        self.pending_label.setStyleSheet("color: #e8a838; font-weight: bold;")
         self.status_bar.addWidget(self.pending_label)
 
         self.last_sync_label = QLabel("尚未同步")
         self.status_bar.addWidget(self.last_sync_label)
+
+        sync_btn = QPushButton("立即同步")
+        sync_btn.setObjectName("syncBtn")
+        sync_btn.setFixedWidth(80)
+        sync_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        sync_btn.clicked.connect(self.sync_requested.emit)
+        self.status_bar.addPermanentWidget(sync_btn)
 
     def refresh_groups(self):
         """Rebuild tabs from local cache."""
@@ -134,14 +271,15 @@ class MainWindow(QMainWindow):
     def _create_message_list(self, group_name: str) -> QListWidget:
         list_widget = QListWidget()
         list_widget.setProperty("group_name", group_name)
+        list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
         messages = self.cache.get_messages_by_group(group_name, limit=200)
         for msg in messages:
             item = QListWidgetItem()
-            widget = MessageItem(msg)
-            item.setSizeHint(widget.sizeHint())
+            card = MessageCard(msg)
+            item.setSizeHint(QSize(0, card.sizeHint().height() + 2))
             list_widget.addItem(item)
-            list_widget.setItemWidget(item, widget)
+            list_widget.setItemWidget(item, card)
 
         list_widget.itemDoubleClicked.connect(
             lambda item: self._on_message_clicked(item, list_widget)
@@ -151,14 +289,14 @@ class MainWindow(QMainWindow):
 
     def _on_message_clicked(self, item: QListWidgetItem, list_widget: QListWidget):
         widget = list_widget.itemWidget(item)
-        if isinstance(widget, MessageItem):
+        if isinstance(widget, MessageCard):
             msg = widget.msg
             server_url = msg.get("server_url", "")
             if server_url:
                 webbrowser.open(server_url)
 
             self.cache.mark_read(msg["id"])
-            widget.setStyleSheet("")
+            self.refresh_groups()
 
     def _on_tab_context_menu(self, pos):
         idx = self.tabs.tabBar().tabAt(pos)
@@ -167,7 +305,7 @@ class MainWindow(QMainWindow):
 
         group_name = self.tabs.tabText(idx).split(" (")[0]
 
-        menu = QMenu()
+        menu = QMenu(self)
 
         pin_action = QAction("置顶/取消置顶", menu)
         pin_action.triggered.connect(lambda: self._toggle_pin(group_name))
