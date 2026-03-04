@@ -40,11 +40,9 @@ if errorlevel 1 (
     exit /b 1
 )
 
-REM --- Build with spec file ---
+REM --- Run Python build helper ---
 echo.
-echo [INFO] Building AIBark Client...
-echo.
-pyinstaller aibark-client.spec --clean
+python build_exe_helper.py
 if errorlevel 1 (
     echo.
     echo [ERROR] Build failed!
@@ -53,19 +51,4 @@ if errorlevel 1 (
 )
 
 echo.
-echo ============================================================
-echo   Build completed!
-echo ============================================================
-echo.
-echo   Output: dist\aibark.exe
-echo.
-echo   Usage (GUI mode):
-echo     aibark.exe
-echo.
-echo   Usage (CLI mode):
-echo     aibark.exe list -g news -n 10
-echo     aibark.exe groups
-echo     aibark.exe sync --full
-echo.
-
 pause

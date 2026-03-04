@@ -21,7 +21,7 @@
 # - Docker Hub account
 
 param(
-    [string]$DockerUsername = '',
+    [string]$DockerUsername = 'yshtcn',
     [string]$DockerPassword = '',
     [string]$ProjectName = 'aibark',
     [switch]$NoLogin,
@@ -72,7 +72,7 @@ try {
         try {
             $lines = Get-Content $passFile -ErrorAction Stop
             if ($lines.Count -ge 2) {
-                if (-not $DockerUsername) {
+                if (-not $DockerUsername -or $DockerUsername -eq 'yshtcn') {
                     $fileUsername = $lines[0].Trim()
                     if ($fileUsername) {
                         $DockerUsername = $fileUsername
