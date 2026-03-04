@@ -1,0 +1,77 @@
+import os
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse
+
+from models.db import MessageDB
+from utils.first_run import check_first_run
+from routers import bark, message, sync, mcp, admin
+from routers.admin_ui import router as admin_ui_router
+from routers.setup import router as setup_router, check_setup_status, is_setup_completed
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+CONFIG_DIR = os.environ.get("AIBARK_CONFIG_DIR", None)
+DATA_DIR = os.environ.get("AIBARK_DATA_DIR", None)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    check_first_run(config_dir=CONFIG_DIR, data_dir=DATA_DIR)
+    check_setup_status()
+
+    db = MessageDB(data_dir=DATA_DIR)
+
+    bark.init_db(db)
+    message.init_db(db)
+    sync.init_db(db)
+    admin.init_db(db)
+
+    if is_setup_completed():
+        logger.info("AIBark server started (setup completed)")
+    else:
+        logger.info("AIBark server started - SETUP REQUIRED")
+        logger.info("Open http://localhost:%s/setup in your browser to complete setup",
+                     os.environ.get("AIBARK_PORT", "8999"))
+
+    yield
+    logger.info("AIBark server shutting down")
+
+
+app = FastAPI(
+    title="AIBark",
+    description="AI-powered Bark push notification middleware",
+    version="0.1.0",
+    lifespan=lifespan,
+)
+
+SETUP_PASSTHROUGH = {"/setup", "/setup/status", "/setup/save", "/healthz", "/openapi.json", "/docs", "/redoc", "/admin/dashboard"}
+
+
+@app.middleware("http")
+async def setup_guard(request: Request, call_next):
+    if not is_setup_completed():
+        path = request.url.path
+        if not any(path.startswith(p) for p in SETUP_PASSTHROUGH):
+            return RedirectResponse("/setup")
+    return await call_next(request)
+
+
+app.include_router(setup_router)
+app.include_router(admin_ui_router)
+app.include_router(message.router)
+app.include_router(sync.router)
+app.include_router(mcp.router)
+app.include_router(admin.router)
+app.include_router(bark.router)
+
+
+@app.get("/healthz")
+async def healthz():
+    return {"status": "ok", "setup_completed": is_setup_completed()}

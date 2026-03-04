@@ -1,0 +1,5 @@
+{
+  "server_url": "https://your-aibark-server.example.com",
+  "user_key": "AU_your_user_key",
+  "cache_dir": null
+}

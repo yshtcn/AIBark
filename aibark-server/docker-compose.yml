@@ -1,0 +1,13 @@
+services:
+  aibark:
+    build: .
+    container_name: aibark-server
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./config:/app/config
+      - ./data:/app/data
+    environment:
+      - AIBARK_CONFIG_DIR=/app/config
+      - AIBARK_DATA_DIR=/app/data
+    restart: unless-stopped

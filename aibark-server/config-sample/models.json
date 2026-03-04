@@ -1,0 +1,34 @@
+{
+  "models": {
+    "gpt4o-mini": {
+      "model": "gpt-4o-mini",
+      "API_type": "OpenAI",
+      "url": "https://api.openai.com/v1/chat/completions",
+      "API_key": "sk-your-api-key-here",
+      "choices": {
+        "response_format": "text"
+      }
+    },
+    "gpt4o": {
+      "model": "gpt-4o",
+      "API_type": "OpenAI",
+      "url": "https://api.openai.com/v1/chat/completions",
+      "API_key": "sk-your-api-key-here",
+      "choices": {
+        "response_format": "json_object"
+      }
+    }
+  },
+  "model_Group": {
+    "group_name1": {
+      "type": "random",
+      "models": ["gpt4o-mini", "gpt4o"]
+    },
+    "group_name2": {
+      "type": "fallback",
+      "models": ["gpt4o-mini", "gpt4o"]
+    }
+  },
+  "default_Router": "group_name1",
+  "default_MessageHandler": "group_name2"
+}

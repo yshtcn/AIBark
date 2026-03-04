@@ -1,0 +1,49 @@
+{
+  "router": {
+    "system_prompt": "你是一个消息分类路由器。根据消息内容，从可选分组中选择最合适的一个。只返回分组名称，不要返回任何其他内容。",
+    "model_group": "default_group",
+    "group_mapping": {
+      "stock": "finance",
+      "crypto": "finance"
+    }
+  },
+  "groups": {
+    "alerts": {
+      "description": "告警和监控类消息：服务器报警、系统异常、安全通知、服务宕机等",
+      "keywords": ["alert", "告警", "报警", "error", "异常", "down", "故障", "崩溃", "crash", "fail"],
+      "handler_model_group": "default_group",
+      "handler_prompt": "你是一个告警消息处理器。请根据原始告警消息，生成适合推送通知的标题和正文。\n标题：简洁有力，15字以内，概括告警核心。\n正文：简要分析问题，给出可能原因或建议操作，200字以内。\n\n返回 JSON 格式：{\"title\": \"...\", \"body\": \"...\"}",
+      "default_params": {
+        "level": "timeSensitive",
+        "sound": "glass"
+      }
+    },
+    "news": {
+      "description": "新闻资讯类消息：时事新闻、科技动态、财经信息、行业快讯等",
+      "keywords": ["新闻", "快讯", "breaking", "news", "头条", "资讯"],
+      "handler_model_group": "default_group",
+      "handler_prompt": "你是一个新闻消息处理器。请根据原始新闻内容，生成适合推送通知的标题和正文。\n标题：概括新闻要点，20字以内。\n正文：提取关键信息，100字以内。\n\n返回 JSON 格式：{\"title\": \"...\", \"body\": \"...\"}",
+      "default_params": {
+        "level": "active"
+      }
+    },
+    "system": {
+      "description": "系统通知类消息：定时任务完成、备份报告、更新通知、运维信息等",
+      "keywords": ["backup", "cron", "task", "完成", "report", "定时", "计划"],
+      "handler_model_group": "default_group",
+      "handler_prompt": "你是一个系统通知处理器。请根据原始系统消息，生成适合推送通知的标题和正文。\n标题：简要说明事件，15字以内。\n正文：概括系统状态或任务结果。\n\n返回 JSON 格式：{\"title\": \"...\", \"body\": \"...\"}",
+      "default_params": {
+        "level": "passive"
+      }
+    },
+    "general": {
+      "description": "一般性消息：不属于其他特定分类的消息",
+      "keywords": [],
+      "handler_model_group": "default_group",
+      "handler_prompt": "你是一个消息处理器。请根据原始消息，生成适合推送通知的标题和正文。\n标题：合适的概括，20字以内。\n正文：整理和概述原始内容。\n\n返回 JSON 格式：{\"title\": \"...\", \"body\": \"...\"}",
+      "default_params": {
+        "level": "active"
+      }
+    }
+  }
+}

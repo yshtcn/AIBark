@@ -1,0 +1,33 @@
+{
+  "user1": {
+    "aibark_key": "AU_example_user1_key",
+    "sk": "original_bark_secret_key",
+    "bark_url": [
+      "https://api.day.app/device_key_1",
+      "https://api.day.app/device_key_2"
+    ],
+    "nickname": "用户一",
+    "tag": ["family", "admin"],
+    "default_Router": "group_name1",
+    "default_MessageHandler": "group_name2",
+    "oauth2": {
+      "access_token": "",
+      "refresh_token": "",
+      "token_type": "Bearer",
+      "expires_at": 0,
+      "scope": ""
+    }
+  },
+  "user2": {
+    "aibark_key": "AU_example_user2_key",
+    "sk": "",
+    "bark_url": [
+      "https://api.day.app/device_key_3"
+    ],
+    "nickname": "用户二",
+    "tag": ["family"],
+    "default_Router": "",
+    "default_MessageHandler": "",
+    "oauth2": {}
+  }
+}
