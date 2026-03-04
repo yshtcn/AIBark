@@ -6,7 +6,8 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
 from core.key_resolver import resolve_key, KeyType
-from core.ai_handler import process_message
+from core.ai_router import route_message, route_message_ai
+from core.ai_handler import handle_message
 from core.bark_client import forward_to_bark
 from core.config_manager import get_admin, get_users
 from models.db import MessageDB
@@ -16,11 +17,7 @@ router = APIRouter()
 
 _db: Optional[MessageDB] = None
 
-BARK_PUSH_KEYS = {
-    "title", "subtitle", "body", "group", "level", "sound",
-    "badge", "call", "icon", "image", "url", "copy", "autoCopy",
-    "isArchive", "action", "ciphertext", "volume",
-}
+SENDER_PARAM_KEYS = {"level", "sound", "call", "badge", "icon", "image", "isArchive", "volume", "copy", "autoCopy", "action", "ciphertext"}
 
 
 def init_db(db: MessageDB):
@@ -61,7 +58,7 @@ async def _extract_params(request: Request, path_parts: dict) -> dict[str, Any]:
 
 
 async def _handle_push(key: str, params: dict[str, Any]) -> JSONResponse:
-    """Core push handler: resolve key → AI process → save → forward to Bark."""
+    """Core push handler: resolve key → route → AI handle → save → forward."""
     resolved = resolve_key(key)
     key_type = resolved["key_type"]
 
@@ -90,20 +87,40 @@ async def _handle_push(key: str, params: dict[str, Any]) -> JSONResponse:
     raw_title = params.get("title", "")
     raw_subtitle = params.get("subtitle", "")
     raw_body = params.get("body", "")
-    raw_group = params.get("group")
+    specified_group = params.get("group")
+
+    sender_params = {}
+    for k in SENDER_PARAM_KEYS:
+        if k in params and params[k] is not None and str(params[k]) != "":
+            sender_params[k] = params[k]
 
     if not skip_ai:
+        # Step 1: Route
+        route_result = route_message(raw_title, raw_body, specified_group)
+
+        if route_result["source"] == "pending_ai":
+            user_data = resolved.get("user_data", {})
+            route_result = await route_message_ai(raw_title, raw_body, user_data)
+
+        handler_group = route_result["handler_group"]
+        bark_group = route_result["bark_group"]
+
+        logger.info("Route: handler_group=%s, bark_group=%s, source=%s",
+                     handler_group, bark_group, route_result["source"])
+
+        # Step 2: Handle with group-specific model & prompt
         history = None
         if use_history and _db:
             user_key = resolved.get("original_key", key)
             history = _db.get_recent_history(user_key, count=20)
 
         user_data = resolved.get("user_data", {})
-        ai_result = await process_message(
-            title=raw_title,
-            subtitle=raw_subtitle,
-            body=raw_body,
-            group=raw_group,
+        ai_result = await handle_message(
+            handler_group=handler_group,
+            raw_title=raw_title,
+            raw_subtitle=raw_subtitle,
+            raw_body=raw_body,
+            original_params=sender_params,
             user_data=user_data,
             history=history,
         )
@@ -111,26 +128,32 @@ async def _handle_push(key: str, params: dict[str, Any]) -> JSONResponse:
         ai_processed = ai_result.pop("ai_processed", True)
 
         push_params: dict[str, Any] = {}
-        for k, v in params.items():
-            if k not in ("title", "subtitle", "body", "group", "level", "sound",
-                         "call", "badge", "icon", "isArchive"):
-                push_params[k] = v
 
-        for k in BARK_PUSH_KEYS:
-            if k in ai_result and ai_result[k] is not None and str(ai_result[k]) != "":
+        push_params["title"] = ai_result.get("title", raw_title)
+        push_params["body"] = ai_result.get("body", raw_body)
+        if ai_result.get("subtitle"):
+            push_params["subtitle"] = ai_result["subtitle"]
+        elif raw_subtitle:
+            push_params["subtitle"] = raw_subtitle
+
+        push_params["group"] = bark_group or handler_group or "general"
+
+        for k in SENDER_PARAM_KEYS:
+            if k in ai_result:
                 push_params[k] = ai_result[k]
 
-        push_params.setdefault("title", raw_title)
-        push_params.setdefault("body", raw_body)
-        push_params.setdefault("group", raw_group or "general")
+        for k, v in params.items():
+            if k not in push_params and k not in ("title", "subtitle", "body", "group",
+                                                    "device_key", "device_keys", "ai", "ai_history", "ai_tools"):
+                push_params[k] = v
 
-        group = push_params.get("group", "general")
+        group = push_params["group"]
     else:
         ai_processed = False
-        ai_result = {}
         push_params = dict(params)
         group = push_params.get("group", "general")
         push_params["group"] = group
+        handler_group = group
 
     if _db:
         save_kwargs = dict(
