@@ -65,6 +65,7 @@ class SyncWorker(QObject):
 
 class LongPollWorker(QObject):
     sync_needed = QtSignal()
+    connection_status = QtSignal(bool)
 
     def __init__(self, server_url: str, user_key: str):
         super().__init__()
@@ -85,12 +86,14 @@ class LongPollWorker(QObject):
         finally:
             self._loop.close()
             self._loop = None
+            self.connection_status.emit(False)
 
     async def _poll_loop(self):
         import httpx
 
         while self._running:
             try:
+                self.connection_status.emit(True)
                 async with httpx.AsyncClient(
                     timeout=httpx.Timeout(LONG_POLL_TIMEOUT + 30, connect=15.0)
                 ) as client:
@@ -110,6 +113,7 @@ class LongPollWorker(QObject):
             except asyncio.CancelledError:
                 break
             except Exception as e:
+                self.connection_status.emit(False)
                 if self._running:
                     logger.warning("Long poll error: %s, retry in %ds", e, RETRY_DELAY)
                     await asyncio.sleep(RETRY_DELAY)
@@ -149,6 +153,10 @@ class SyncController(QObject):
     def do_full_sync(self):
         self._start_sync(full=True)
 
+    @Slot(bool)
+    def set_connection_status(self, connected: bool):
+        self._window.set_connection_status(connected)
+
     def _start_sync(self, full: bool):
         if self._sync_running:
             logger.debug("Sync already in progress, skipping")
@@ -176,12 +184,21 @@ class SyncController(QObject):
         self._window.refresh_groups()
         now = datetime.now().strftime("%H:%M:%S")
         self._window.update_sync_time(now)
+
         if msgs:
             completed = [m for m in msgs if m.get("status", "completed") == "completed"]
             if completed:
-                self._tray.show_notification("AIBark", f"收到 {len(completed)} 条新消息")
-        groups = self._cache.get_all_groups()
-        total_unread = sum(g.get("unread_count", 0) for g in groups)
+                groups = sorted({m.get("group_name", "") for m in completed if m.get("group_name")})
+                count = len(completed)
+                if groups:
+                    summary = f"收到 {count} 条新消息（{'、'.join(groups[:3])}{'...' if len(groups) > 3 else ''}）"
+                else:
+                    summary = f"收到 {count} 条新消息"
+                self._tray.show_notification("AIBark", summary)
+                QApplication.alert(self._window, 0)
+
+        all_groups = self._cache.get_all_groups()
+        total_unread = sum(g.get("unread_count", 0) for g in all_groups)
         self._tray.set_unread_count(total_unread)
 
         sender = self.sender()
@@ -193,7 +210,6 @@ class SyncController(QObject):
         self._sync_running = False
         logger.error("Sync error: %s", err)
         self._window.set_sync_status(f"同步失败: {err[:40]}")
-        self._tray.show_notification("AIBark 同步失败", str(err)[:80])
 
         sender = self.sender()
         if sender and isinstance(sender, SyncWorker):
@@ -232,7 +248,7 @@ def run_gui():
         app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
 
-    window = MainWindow(cache)
+    window = MainWindow(cache, server_url=server_url)
     tray = SystemTray(app)
 
     controller = SyncController(sync_service, cache, window, tray)
@@ -249,6 +265,7 @@ def run_gui():
     poll_worker = LongPollWorker(server_url, user_key)
     poll_worker.moveToThread(poll_thread)
     poll_worker.sync_needed.connect(controller.do_sync)
+    poll_worker.connection_status.connect(controller.set_connection_status)
     poll_thread.started.connect(poll_worker.run)
 
     def quit_app():

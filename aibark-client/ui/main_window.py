@@ -203,9 +203,10 @@ class MainWindow(QMainWindow):
     sync_requested = Signal()
     full_sync_requested = Signal()
 
-    def __init__(self, cache: LocalCache, parent=None):
+    def __init__(self, cache: LocalCache, server_url: str = "", parent=None):
         super().__init__(parent)
         self.cache = cache
+        self.server_url = server_url.rstrip("/")
         self.setWindowTitle("AIBark")
         self.setMinimumSize(480, 640)
         self.resize(520, 720)
@@ -229,6 +230,12 @@ class MainWindow(QMainWindow):
 
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
+
+        self.status_dot = QLabel("●")
+        self.status_dot.setFixedWidth(14)
+        self.status_dot.setStyleSheet("color: #555; font-size: 10px;")
+        self.status_dot.setToolTip("长连接状态：未连接")
+        self.status_bar.addWidget(self.status_dot)
 
         self.pending_label = QLabel("")
         self.pending_label.setStyleSheet("color: #e8a838; font-weight: bold;")
@@ -291,11 +298,11 @@ class MainWindow(QMainWindow):
         widget = list_widget.itemWidget(item)
         if isinstance(widget, MessageCard):
             msg = widget.msg
-            server_url = msg.get("server_url", "")
-            if server_url:
-                webbrowser.open(server_url)
+            msg_id = msg.get("id", "")
+            if self.server_url and msg_id:
+                webbrowser.open(f"{self.server_url}/message/{msg_id}")
 
-            self.cache.mark_read(msg["id"])
+            self.cache.mark_read(msg_id)
             self.refresh_groups()
 
     def _on_tab_context_menu(self, pos):
@@ -330,6 +337,14 @@ class MainWindow(QMainWindow):
     def _mark_group_read(self, group_name: str):
         self.cache.mark_group_read(group_name)
         self.refresh_groups()
+
+    def set_connection_status(self, connected: bool):
+        if connected:
+            self.status_dot.setStyleSheet("color: #4caf50; font-size: 10px;")
+            self.status_dot.setToolTip("长连接状态：已连接，实时接收推送")
+        else:
+            self.status_dot.setStyleSheet("color: #f44336; font-size: 10px;")
+            self.status_dot.setToolTip("长连接状态：已断开，等待重连")
 
     def set_sync_status(self, text: str):
         self.last_sync_label.setText(text)
