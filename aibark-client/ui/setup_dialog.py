@@ -114,13 +114,14 @@ class SetupDialog(QDialog):
 
 
 def needs_setup() -> bool:
-    """Check if client.json exists with valid config."""
-    config_paths = [
+    """Check if local client.json exists with valid config.
+    Only checks CWD paths — deleting the local config triggers re-setup
+    even if ~/.aibark/client.json still exists."""
+    local_paths = [
         Path.cwd() / "config" / "client.json",
         Path.cwd() / "client.json",
-        Path.home() / ".aibark" / "client.json",
     ]
-    for p in config_paths:
+    for p in local_paths:
         if p.exists():
             try:
                 with open(p, "r", encoding="utf-8") as f:
