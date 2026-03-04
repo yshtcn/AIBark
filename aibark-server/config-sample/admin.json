@@ -1,0 +1,16 @@
+{
+  "admin_key": "",
+  "server_url": "https://your-aibark-server.example.com",
+  "bark_server": "https://api.day.app",
+  "oauth2": {
+    "enabled": false,
+    "provider": "",
+    "client_id": "",
+    "client_secret": "",
+    "authorize_url": "",
+    "token_url": "",
+    "userinfo_url": "",
+    "redirect_uri": "",
+    "scope": "openid profile"
+  }
+}

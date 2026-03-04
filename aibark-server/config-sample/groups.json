@@ -1,0 +1,14 @@
+{
+  "family": {
+    "aibark_key": "AG_family_group",
+    "user_ids": ["user1", "user2"],
+    "default_router": "group_name1",
+    "default_handler": "group_name2"
+  },
+  "work_team": {
+    "aibark_key": "AG_work_team",
+    "user_ids": ["user1"],
+    "default_router": "",
+    "default_handler": ""
+  }
+}

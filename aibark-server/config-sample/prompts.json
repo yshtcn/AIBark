@@ -1,0 +1,30 @@
+{
+  "news": {
+    "router_prompt": "这个分组用于新闻资讯类消息，包括时事新闻、科技动态、财经信息等。",
+    "title_system_prompt": "请为这条新闻消息拟定一个简洁的标题，不超过20个字。只返回标题文本。",
+    "text_system_prompt": "请对这条新闻消息进行简要概述，提取关键信息，不超过100字。",
+    "keywords": ["新闻", "快讯", "breaking", "news", "头条"],
+    "mode": "lite_text",
+    "default_Router_Models": "group_name1",
+    "default_MessageHandler_Model": "group_name2"
+  },
+  "alerts": {
+    "router_prompt": "这个分组用于告警和监控类消息，包括服务器报警、系统异常、安全通知等。",
+    "title_system_prompt": "请为这条告警消息拟定一个紧急标题，不超过15个字。只返回标题文本。",
+    "text_system_prompt": "请对这条告警消息进行分析，说明问题和建议的处理方式，不超过150字。",
+    "params_system_prompt": "根据告警严重程度，返回JSON格式的推送参数。字段包括：level（critical/active/timeSensitive/passive）、sound（铃声名称或空字符串）、call（是否响铃循环播放，\"1\"或\"0\"）。只返回JSON。",
+    "keywords": ["alert", "告警", "报警", "error", "异常", "down", "故障"],
+    "mode": "full_text",
+    "default_Router_Models": "group_name1",
+    "default_MessageHandler_Model": "group_name2"
+  },
+  "general": {
+    "router_prompt": "这个分组用于一般性消息，不属于其他特定分类的消息都归入此组。",
+    "title_system_prompt": "请为这条消息拟定一个合适的标题，不超过20个字。只返回标题文本。",
+    "text_system_prompt": "请对这条消息进行适当的整理和概述。",
+    "keywords": [],
+    "mode": "lite_text",
+    "default_Router_Models": "group_name1",
+    "default_MessageHandler_Model": "group_name2"
+  }
+}
