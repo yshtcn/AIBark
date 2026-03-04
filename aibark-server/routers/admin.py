@@ -166,6 +166,40 @@ async def update_models(request: Request, auth=Depends(_require_auth)):
     return JSONResponse({"code": 200, "message": "Models config updated"})
 
 
+@router.get("/settings")
+async def get_settings(auth=Depends(_require_auth)):
+    if isinstance(auth, JSONResponse):
+        return auth
+    admin = get_admin()
+    safe = {
+        "server_url": admin.get("server_url", ""),
+        "bark_server": admin.get("bark_server", ""),
+        "admin_key": admin.get("admin_key", ""),
+        "setup_completed": admin.get("setup_completed", False),
+        "oauth2_enabled": admin.get("oauth2", {}).get("enabled", False),
+    }
+    return JSONResponse({"code": 200, "data": safe})
+
+
+@router.post("/settings")
+async def update_settings(request: Request, auth=Depends(_require_auth)):
+    if isinstance(auth, JSONResponse):
+        return auth
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"code": 400, "message": "Invalid JSON"}, status_code=400)
+
+    admin = get_admin()
+    if "server_url" in data:
+        admin["server_url"] = data["server_url"]
+    if "bark_server" in data:
+        admin["bark_server"] = data["bark_server"]
+    save_config("admin", admin)
+    reload_config("admin")
+    return JSONResponse({"code": 200, "message": "Settings updated"})
+
+
 @router.get("/messages")
 async def list_messages(
     user_key: Optional[str] = None,

@@ -171,7 +171,7 @@ SETUP_HTML = """<!DOCTYPE html>
         客户端也使用这个 Key 进行消息同步。
       </p>
       <p style="margin-top:1.5rem;">
-        <a href="/healthz" class="btn" style="text-decoration:none;">进入服务</a>
+        <a href="/admin/dashboard" class="btn" style="text-decoration:none;">进入管理后台</a>
       </p>
     </div>
   </div>

@@ -8,6 +8,7 @@ from fastapi.responses import RedirectResponse
 from models.db import MessageDB
 from utils.first_run import check_first_run
 from routers import bark, message, sync, mcp, admin
+from routers.admin_ui import router as admin_ui_router
 from routers.setup import router as setup_router, check_setup_status, is_setup_completed
 
 logging.basicConfig(
@@ -50,7 +51,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-SETUP_PASSTHROUGH = {"/setup", "/setup/status", "/setup/save", "/healthz", "/openapi.json", "/docs", "/redoc"}
+SETUP_PASSTHROUGH = {"/setup", "/setup/status", "/setup/save", "/healthz", "/openapi.json", "/docs", "/redoc", "/admin/dashboard"}
 
 
 @app.middleware("http")
@@ -63,6 +64,7 @@ async def setup_guard(request: Request, call_next):
 
 
 app.include_router(setup_router)
+app.include_router(admin_ui_router)
 app.include_router(message.router)
 app.include_router(sync.router)
 app.include_router(mcp.router)
