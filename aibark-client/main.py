@@ -6,7 +6,7 @@ from pathlib import Path
 from datetime import datetime
 
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QThread, Signal as QtSignal, QObject
+from PySide6.QtCore import Qt, QThread, Signal as QtSignal, QObject
 
 from core.cache import LocalCache
 from core.sync import SyncService
@@ -209,8 +209,8 @@ def run_gui():
                 _active_pairs.remove(pair)
             thread.deleteLater()
 
-        worker.finished.connect(on_finished)
-        worker.error.connect(on_error)
+        worker.finished.connect(on_finished, Qt.ConnectionType.QueuedConnection)
+        worker.error.connect(on_error, Qt.ConnectionType.QueuedConnection)
         thread.started.connect(worker.run)
         thread.finished.connect(on_thread_finished)
 
@@ -226,7 +226,7 @@ def run_gui():
     poll_thread = QThread()
     poll_worker = LongPollWorker(server_url, user_key)
     poll_worker.moveToThread(poll_thread)
-    poll_worker.sync_needed.connect(do_sync)
+    poll_worker.sync_needed.connect(do_sync, Qt.ConnectionType.QueuedConnection)
     poll_thread.started.connect(poll_worker.run)
     _long_poll_ref = (poll_thread, poll_worker)
 
