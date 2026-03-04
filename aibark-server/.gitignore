@@ -7,3 +7,5 @@ build/
 config/
 data/
 *.db
+gitea-pass.txt
+dockerhub-pass.txt
