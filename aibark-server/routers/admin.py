@@ -68,15 +68,7 @@ async def list_users(auth=Depends(_require_auth)):
     if isinstance(auth, JSONResponse):
         return auth
     users = get_users()
-    safe_users = {}
-    for uid, data in users.items():
-        safe_users[uid] = {
-            "aibark_key": data.get("aibark_key"),
-            "nickname": data.get("nickname"),
-            "tag": data.get("tag", []),
-            "bark_url_count": len(data.get("bark_url", [])),
-        }
-    return JSONResponse({"code": 200, "data": safe_users})
+    return JSONResponse({"code": 200, "data": users})
 
 
 @router.post("/users")
@@ -140,16 +132,7 @@ async def list_models(auth=Depends(_require_auth)):
     if isinstance(auth, JSONResponse):
         return auth
     config = get_models_config()
-    safe_config = {
-        "model_Group": config.get("model_Group", {}),
-        "default_Router": config.get("default_Router"),
-        "default_MessageHandler": config.get("default_MessageHandler"),
-        "models": {
-            name: {"model": m.get("model"), "API_type": m.get("API_type")}
-            for name, m in config.get("models", {}).items()
-        },
-    }
-    return JSONResponse({"code": 200, "data": safe_config})
+    return JSONResponse({"code": 200, "data": config})
 
 
 @router.post("/models")

@@ -203,7 +203,7 @@ tr:hover td{background:#fafbff}
         </div>
         <div class="card">
           <table>
-            <thead><tr><th>别名</th><th>模型</th><th>类型</th></tr></thead>
+            <thead><tr><th>别名</th><th>模型</th><th>类型</th><th>API 地址</th></tr></thead>
             <tbody id="modelsTable"></tbody>
           </table>
         </div>
@@ -381,7 +381,7 @@ async function loadUsers() {
       <td><code>${escHtml(uid)}</code></td>
       <td>${escHtml(u.nickname)}</td>
       <td><span class="key-display">${escHtml(u.aibark_key)}</span></td>
-      <td>${u.bark_url_count || 0}</td>
+      <td>${(u.bark_url || []).length}</td>
       <td>${tags || '-'}</td>
       <td><button class="btn-sm danger" onclick="deleteUser('${escHtml(uid)}')">删除</button></td>
     </tr>`;
@@ -507,9 +507,9 @@ async function loadModels() {
   const tb = document.getElementById('modelsTable');
   let html = '';
   for (const [name, m] of Object.entries(models)) {
-    html += `<tr><td>${escHtml(name)}</td><td>${escHtml(m.model)}</td><td>${escHtml(m.API_type)}</td></tr>`;
+    html += `<tr><td>${escHtml(name)}</td><td>${escHtml(m.model)}</td><td>${escHtml(m.API_type)}</td><td style="font-size:.78rem;color:#888">${escHtml(m.url || '-')}</td></tr>`;
   }
-  tb.innerHTML = html || '<tr><td colspan="3" style="color:#888;text-align:center">暂无模型</td></tr>';
+  tb.innerHTML = html || '<tr><td colspan="4" style="color:#888;text-align:center">暂无模型</td></tr>';
 
   const groups = data.model_Group || {};
   const gEl = document.getElementById('modelGroupsDisplay');
