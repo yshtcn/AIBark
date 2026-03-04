@@ -8,7 +8,7 @@
 #   .\run.ps1 -DataDir C:\data   # Custom data directory
 
 param(
-    [int]$Port = 8000,
+    [int]$Port = 8999,
     [string]$Host = "0.0.0.0",
     [string]$ConfigDir = "",
     [string]$DataDir = "",

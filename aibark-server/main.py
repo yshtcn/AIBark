@@ -2,11 +2,13 @@ import os
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import RedirectResponse
 
 from models.db import MessageDB
 from utils.first_run import check_first_run
 from routers import bark, message, sync, mcp, admin
+from routers.setup import router as setup_router, check_setup_status, is_setup_completed
 
 logging.basicConfig(
     level=logging.INFO,
@@ -21,6 +23,7 @@ DATA_DIR = os.environ.get("AIBARK_DATA_DIR", None)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     check_first_run(config_dir=CONFIG_DIR, data_dir=DATA_DIR)
+    check_setup_status()
 
     db = MessageDB(data_dir=DATA_DIR)
 
@@ -29,7 +32,13 @@ async def lifespan(app: FastAPI):
     sync.init_db(db)
     admin.init_db(db)
 
-    logger.info("AIBark server started")
+    if is_setup_completed():
+        logger.info("AIBark server started (setup completed)")
+    else:
+        logger.info("AIBark server started - SETUP REQUIRED")
+        logger.info("Open http://localhost:%s/setup in your browser to complete setup",
+                     os.environ.get("AIBARK_PORT", "8999"))
+
     yield
     logger.info("AIBark server shutting down")
 
@@ -41,6 +50,19 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+SETUP_PASSTHROUGH = {"/setup", "/setup/status", "/setup/save", "/healthz", "/openapi.json", "/docs", "/redoc"}
+
+
+@app.middleware("http")
+async def setup_guard(request: Request, call_next):
+    if not is_setup_completed():
+        path = request.url.path
+        if not any(path.startswith(p) for p in SETUP_PASSTHROUGH):
+            return RedirectResponse("/setup")
+    return await call_next(request)
+
+
+app.include_router(setup_router)
 app.include_router(message.router)
 app.include_router(sync.router)
 app.include_router(mcp.router)
@@ -50,4 +72,4 @@ app.include_router(bark.router)
 
 @app.get("/healthz")
 async def healthz():
-    return {"status": "ok"}
+    return {"status": "ok", "setup_completed": is_setup_completed()}

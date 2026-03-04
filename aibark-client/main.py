@@ -61,19 +61,30 @@ class SyncWorker(QObject):
 
 
 def run_gui():
+    from ui.setup_dialog import needs_setup, run_setup
+
     config = load_config()
+
+    if needs_setup() or not config.get("server_url") or not config.get("user_key"):
+        pre_app = QApplication.instance()
+        if pre_app is None:
+            pre_app = QApplication(sys.argv)
+        setup_config = run_setup()
+        if setup_config is None:
+            logger.info("Setup cancelled, exiting")
+            sys.exit(0)
+        config = setup_config
+
     server_url = config.get("server_url", "")
     user_key = config.get("user_key", "")
     cache_dir = config.get("cache_dir", None)
 
-    if not server_url or not user_key:
-        logger.error("client.json must specify server_url and user_key")
-        sys.exit(1)
-
     cache = LocalCache(cache_dir)
     sync_service = SyncService(server_url, user_key, cache)
 
-    app = QApplication(sys.argv)
+    app = QApplication.instance()
+    if app is None:
+        app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
 
     window = MainWindow(cache)

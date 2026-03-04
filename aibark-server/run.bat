@@ -29,14 +29,14 @@ if errorlevel 1 (
 
 REM --- Start server ---
 echo.
-echo [INFO] Starting AIBark server on http://0.0.0.0:8000
+echo [INFO] Starting AIBark server on http://0.0.0.0:8999
 echo [INFO] Config dir: ./config  (auto-created on first run)
 echo [INFO] Data dir:   ./data    (auto-created on first run)
 echo [INFO] Press Ctrl+C to stop
 echo.
-python -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+python -m uvicorn main:app --host 0.0.0.0 --port 8999 --reload
 
 pause
- --port 8000 --reload
+ --port 8999 --reload
 
 pause

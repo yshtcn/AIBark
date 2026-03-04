@@ -5,3 +5,4 @@ dist/
 build/
 *.db
 *.spec
+config/client.json

@@ -1,5 +1,6 @@
 {
   "admin_key": "",
+  "setup_completed": false,
   "server_url": "https://your-aibark-server.example.com",
   "bark_server": "https://api.day.app",
   "oauth2": {
