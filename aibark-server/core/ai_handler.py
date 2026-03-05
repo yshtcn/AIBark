@@ -106,20 +106,11 @@ def _build_user_message(
     title: str,
     subtitle: str,
     body: str,
-    route_context: Optional[dict] = None,
+    route_context: Optional[dict] = None,  # reserved, not injected into message
 ) -> str:
+    """Build the user message for Handler AI. Only contains the original message content.
+    The two relay steps are isolated: Handler AI never sees Router AI's output."""
     parts = []
-    if route_context:
-        # Pass routing decision as context so the handler AI understands intent
-        ctx_parts = []
-        if route_context.get("handler_group"):
-            ctx_parts.append(f"分组: {route_context['handler_group']}")
-        if route_context.get("bark_group") and route_context.get("bark_group") != route_context.get("handler_group"):
-            ctx_parts.append(f"原始分组名: {route_context['bark_group']}")
-        if route_context.get("source"):
-            ctx_parts.append(f"路由来源: {route_context['source']}")
-        if ctx_parts:
-            parts.append("[路由信息] " + " | ".join(ctx_parts))
     if title:
         parts.append(f"标题: {title}")
     if subtitle:
