@@ -37,6 +37,3 @@ echo.
 python -m uvicorn main:app --host 0.0.0.0 --port 8999 --reload
 
 pause
- --port 8999 --reload
-
-pause

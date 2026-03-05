@@ -4,9 +4,10 @@ import asyncio
 import logging
 from pathlib import Path
 from datetime import datetime
+from typing import Optional
 
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import QTimer, QThread, Signal as QtSignal, QObject
+from PySide6.QtCore import Qt, QThread, Signal as QtSignal, Slot, QObject
 
 from core.cache import LocalCache
 from core.sync import SyncService
@@ -20,7 +21,23 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-SYNC_INTERVAL_MS = 5 * 60 * 1000  # 5 minutes
+
+def _load_version() -> str:
+    for base in (Path(__file__).parent.parent, Path(__file__).parent):
+        p = base / "version.json"
+        if p.exists():
+            try:
+                return json.loads(p.read_text(encoding="utf-8")).get("client", "unknown")
+            except Exception:
+                pass
+    return "unknown"
+
+
+CLIENT_VERSION = _load_version()
+logger.info("AIBark Client v%s starting", CLIENT_VERSION)
+
+LONG_POLL_TIMEOUT = 300
+RETRY_DELAY = 10
 
 
 def load_config() -> dict:
@@ -45,6 +62,7 @@ class SyncWorker(QObject):
         self._sync_service = sync_service
         self._full = full
 
+    @Slot()
     def run(self):
         loop = asyncio.new_event_loop()
         try:
@@ -58,6 +76,164 @@ class SyncWorker(QObject):
             self.error.emit(str(e))
         finally:
             loop.close()
+
+
+class LongPollWorker(QObject):
+    sync_needed = QtSignal()
+    connection_status = QtSignal(bool)
+
+    def __init__(self, server_url: str, user_key: str):
+        super().__init__()
+        self.server_url = server_url.rstrip("/")
+        self.user_key = user_key
+        self._running = True
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    @Slot()
+    def run(self):
+        self._loop = asyncio.new_event_loop()
+        try:
+            self._loop.run_until_complete(self._poll_loop())
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.exception("Long poll fatal: %s", e)
+        finally:
+            self._loop.close()
+            self._loop = None
+            self.connection_status.emit(False)
+
+    async def _poll_loop(self):
+        import httpx
+
+        while self._running:
+            try:
+                self.connection_status.emit(True)
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(LONG_POLL_TIMEOUT + 30, connect=15.0)
+                ) as client:
+                    resp = await client.get(
+                        f"{self.server_url}/sync/wait",
+                        params={
+                            "user_key": self.user_key,
+                            "timeout": LONG_POLL_TIMEOUT,
+                        },
+                    )
+                    data = resp.json()
+                    notified = data.get("data", {}).get("notified", False)
+                    if notified:
+                        logger.info("Server notification received")
+                    else:
+                        logger.debug("Long poll timeout, periodic sync")
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                self.connection_status.emit(False)
+                if self._running:
+                    logger.warning("Long poll error: %s, retry in %ds", e, RETRY_DELAY)
+                    await asyncio.sleep(RETRY_DELAY)
+
+            if self._running:
+                self.sync_needed.emit()
+
+    def stop(self):
+        self._running = False
+        if self._loop and self._loop.is_running():
+            for task in asyncio.all_tasks(self._loop):
+                self._loop.call_soon_threadsafe(task.cancel)
+
+
+class SyncController(QObject):
+    """
+    Mediator between worker threads and UI.
+    Lives in the main thread — all slots execute in the main thread
+    because Qt auto-detects QueuedConnection for cross-thread QObject signals.
+    """
+
+    def __init__(self, sync_service: SyncService, cache: LocalCache,
+                 window: MainWindow, tray: SystemTray):
+        super().__init__()
+        self._sync_service = sync_service
+        self._cache = cache
+        self._window = window
+        self._tray = tray
+        self._sync_running = False
+        self._active_pairs: list[tuple[QThread, SyncWorker]] = []
+
+    @Slot()
+    def do_sync(self):
+        self._start_sync(full=False)
+
+    @Slot()
+    def do_full_sync(self):
+        self._start_sync(full=True)
+
+    @Slot(bool)
+    def set_connection_status(self, connected: bool):
+        self._window.set_connection_status(connected)
+
+    def _start_sync(self, full: bool):
+        if self._sync_running:
+            logger.debug("Sync already in progress, skipping")
+            return
+        self._sync_running = True
+        self._window.set_sync_status("同步中...")
+
+        thread = QThread()
+        worker = SyncWorker(self._sync_service, full=full)
+        worker.moveToThread(thread)
+
+        pair = (thread, worker)
+        self._active_pairs.append(pair)
+
+        worker.finished.connect(self._on_sync_finished)
+        worker.error.connect(self._on_sync_error)
+        thread.started.connect(worker.run)
+        thread.finished.connect(lambda: self._on_thread_done(pair, thread))
+
+        thread.start()
+
+    @Slot(list)
+    def _on_sync_finished(self, msgs):
+        self._sync_running = False
+        self._window.refresh_groups()
+        now = datetime.now().strftime("%H:%M:%S")
+        self._window.update_sync_time(now)
+
+        if msgs:
+            completed = [m for m in msgs if m.get("status", "completed") == "completed"]
+            if completed:
+                groups = sorted({m.get("group_name", "") for m in completed if m.get("group_name")})
+                count = len(completed)
+                if groups:
+                    summary = f"收到 {count} 条新消息（{'、'.join(groups[:3])}{'...' if len(groups) > 3 else ''}）"
+                else:
+                    summary = f"收到 {count} 条新消息"
+                self._tray.show_notification("AIBark", summary)
+                QApplication.alert(self._window, 0)
+
+        all_groups = self._cache.get_all_groups()
+        total_unread = sum(g.get("unread_count", 0) for g in all_groups)
+        self._tray.set_unread_count(total_unread)
+
+        sender = self.sender()
+        if sender and isinstance(sender, SyncWorker):
+            sender.thread().quit()
+
+    @Slot(str)
+    def _on_sync_error(self, err):
+        self._sync_running = False
+        logger.error("Sync error: %s", err)
+        self._window.set_sync_status(f"同步失败: {err[:40]}")
+
+        sender = self.sender()
+        if sender and isinstance(sender, SyncWorker):
+            sender.thread().quit()
+
+    def _on_thread_done(self, pair, thread):
+        if pair in self._active_pairs:
+            self._active_pairs.remove(pair)
+        thread.deleteLater()
 
 
 def run_gui():
@@ -87,10 +263,10 @@ def run_gui():
         app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
 
-    window = MainWindow(cache)
+    window = MainWindow(cache, server_url=server_url)
     tray = SystemTray(app)
 
-    _active_threads: list[QThread] = []
+    controller = SyncController(sync_service, cache, window, tray)
 
     def toggle_window():
         if window.isVisible():
@@ -99,62 +275,31 @@ def run_gui():
             window.show()
             window.activateWindow()
 
-    def _run_sync_in_thread(full: bool = False):
-        thread = QThread()
-        worker = SyncWorker(sync_service, full=full)
-        worker.moveToThread(thread)
-
-        def on_finished(msgs):
-            window.refresh_groups()
-            now = datetime.now().strftime("%H:%M:%S")
-            window.update_sync_time(now)
-            if msgs:
-                tray.show_notification("AIBark", f"收到 {len(msgs)} 条新消息")
-            groups = cache.get_all_groups()
-            total_unread = sum(g.get("unread_count", 0) for g in groups)
-            tray.set_unread_count(total_unread)
-            thread.quit()
-
-        def on_error(err):
-            logger.error("Sync thread error: %s", err)
-            thread.quit()
-
-        def on_thread_finished():
-            if thread in _active_threads:
-                _active_threads.remove(thread)
-            thread.deleteLater()
-
-        worker.finished.connect(on_finished)
-        worker.error.connect(on_error)
-        thread.started.connect(worker.run)
-        thread.finished.connect(on_thread_finished)
-
-        _active_threads.append(thread)
-        thread.start()
-
-    def do_sync():
-        _run_sync_in_thread(full=False)
-
-    def do_full_sync():
-        _run_sync_in_thread(full=True)
+    # ── Long-poll background thread ──
+    poll_thread = QThread()
+    poll_worker = LongPollWorker(server_url, user_key)
+    poll_worker.moveToThread(poll_thread)
+    poll_worker.sync_needed.connect(controller.do_sync)
+    poll_worker.connection_status.connect(controller.set_connection_status)
+    poll_thread.started.connect(poll_worker.run)
 
     def quit_app():
+        poll_worker.stop()
+        poll_thread.quit()
+        poll_thread.wait(3000)
         tray.tray.hide()
         app.quit()
 
     tray.signals.toggle_window.connect(toggle_window)
-    tray.signals.sync_requested.connect(do_sync)
-    tray.signals.full_sync_requested.connect(do_full_sync)
+    tray.signals.sync_requested.connect(controller.do_sync)
+    tray.signals.full_sync_requested.connect(controller.do_full_sync)
     tray.signals.quit_requested.connect(quit_app)
-    window.sync_requested.connect(do_sync)
-    window.full_sync_requested.connect(do_full_sync)
-
-    sync_timer = QTimer()
-    sync_timer.timeout.connect(do_sync)
-    sync_timer.start(SYNC_INTERVAL_MS)
+    window.sync_requested.connect(controller.do_sync)
+    window.full_sync_requested.connect(controller.do_full_sync)
 
     window.refresh_groups()
-    do_sync()
+    controller.do_sync()
+    poll_thread.start()
 
     sys.exit(app.exec())
 

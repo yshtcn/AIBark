@@ -35,13 +35,18 @@ async def view_message(request: Request, msg_id: str):
     from datetime import datetime
 
     created = datetime.fromtimestamp(msg["created_at"]).strftime("%Y-%m-%d %H:%M:%S")
-    title = html_mod.escape(msg.get("title", ""))
+    status = msg.get("status", "completed")
+    title = html_mod.escape(msg.get("title", "") or msg.get("original_title", ""))
     subtitle = html_mod.escape(msg.get("subtitle", ""))
-    body = html_mod.escape(msg.get("body", "")).replace("\n", "<br>")
+    body = html_mod.escape(msg.get("body", "") or msg.get("original_body", "")).replace("\n", "<br>")
     group = html_mod.escape(msg.get("group_name", ""))
     original_title = html_mod.escape(msg.get("original_title", ""))
     original_body = html_mod.escape(msg.get("original_body", "")).replace("\n", "<br>")
+
+    status_labels = {"pending": "待处理", "processing": "处理中", "completed": "", "failed": "处理失败"}
+    status_colors = {"pending": "background:#fff3cd;color:#856404", "processing": "background:#cce5ff;color:#004085", "failed": "background:#f8d7da;color:#721c24"}
     ai_tag = "AI 处理" if msg.get("ai_processed") else "原文透传"
+    status_tag = f'<span class="tag" style="{status_colors.get(status, "")}">{status_labels.get(status, "")}</span>' if status != "completed" else ""
 
     page = f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -61,12 +66,15 @@ async def view_message(request: Request, msg_id: str):
   .body {{ line-height: 1.6; }}
   .original {{ margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid #eee; color: #888; font-size: 0.9rem; }}
   .original h3 {{ font-size: 0.95rem; color: #666; margin-bottom: 0.5rem; }}
+  .pending-notice {{ background: #fff3cd; border: 1px solid #ffc107; border-radius: 8px; padding: 12px; margin-bottom: 1rem; color: #856404; font-size: 0.9rem; }}
 </style>
 </head>
 <body>
 <div class="card">
+  {"<div class='pending-notice'>此消息正在等待 AI 处理，内容可能会更新。</div>" if status in ("pending", "processing") else ""}
   <div class="meta">
-    <span class="tag">{group}</span>
+    <span class="tag">{group or '-'}</span>
+    {status_tag}
     <span class="tag">{ai_tag}</span>
     <span>{created}</span>
   </div>

@@ -1,0 +1,363 @@
+"""
+Background async processor for AI message handling.
+
+Flow: pending messages → AI route → AI handle → update DB → Bark push
+On AI failure: mark as FAILED, let admin decide (retry/skip/edit/delete).
+"""
+import asyncio
+import json
+import time
+import logging
+from typing import Optional
+
+from models.db import (
+    MessageDB,
+    STATUS_PENDING, STATUS_PROCESSING, STATUS_COMPLETED, STATUS_FAILED,
+    PUSH_SENT, PUSH_FAILED, PUSH_PENDING,
+)
+from core.ai_router import route_message, route_message_ai
+from core.ai_handler import handle_message
+from core.bark_client import forward_to_bark, forward_to_bark_multi
+from core.config_manager import get_admin, get_users
+
+logger = logging.getLogger(__name__)
+
+MAX_RETRIES = 5
+POLL_INTERVAL = 3.0
+STUCK_TIMEOUT = 300  # 5 minutes
+SENDER_PARAM_KEYS = {"level", "sound", "call", "badge", "icon", "image", "isArchive", "volume", "copy", "autoCopy", "action", "ciphertext"}
+
+
+class AsyncProcessor:
+    def __init__(self, db: MessageDB, config_dir: Optional[str] = None, hub=None):
+        self.db = db
+        self.config_dir = config_dir
+        self._hub = hub
+        self._event = asyncio.Event()
+        self._running = False
+        self._task: Optional[asyncio.Task] = None
+
+    async def start(self):
+        self._running = True
+        self._task = asyncio.create_task(self._worker_loop())
+        logger.info("AsyncProcessor started")
+
+    async def stop(self):
+        self._running = False
+        self._event.set()
+        if self._task:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+        logger.info("AsyncProcessor stopped")
+
+    def notify(self):
+        """Wake the worker when a new message is enqueued."""
+        self._event.set()
+
+    async def _worker_loop(self):
+        while self._running:
+            try:
+                self.db.recover_stuck_messages(STUCK_TIMEOUT)
+
+                pending = self.db.get_pending_messages(limit=5)
+                for msg in pending:
+                    if not self._running:
+                        break
+                    if msg.get("retry_count", 0) >= MAX_RETRIES:
+                        self.db.update_message_status(
+                            msg["id"],
+                            status=STATUS_FAILED,
+                            error_message=f"超过最大重试次数 ({MAX_RETRIES})",
+                        )
+                        continue
+                    await self._process_one(msg)
+            except Exception:
+                logger.exception("Worker loop error")
+
+            self._event.clear()
+            try:
+                await asyncio.wait_for(self._event.wait(), timeout=POLL_INTERVAL)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _process_one(self, msg: dict):
+        msg_id = msg["id"]
+        try:
+            self.db.update_message_status(msg_id, status=STATUS_PROCESSING)
+
+            context = json.loads(msg.get("processing_context", "{}"))
+            raw_title = msg.get("original_title", "")
+            raw_subtitle = context.get("raw_subtitle", "")
+            raw_body = msg.get("original_body", "")
+            sender_params = context.get("sender_params", {})
+            skip_ai = context.get("skip_ai", False)
+            use_history = context.get("use_history", False)
+            specified_group = context.get("specified_group")
+            user_data = context.get("user_data", {})
+            user_key = msg.get("user_key", "")
+            key_type = context.get("key_type", "")
+            user_ids = context.get("user_ids", [])
+
+            # Backward compat: old messages have device_keys+bark_server, new ones have server_targets
+            server_targets = context.get("server_targets", {})
+            if not server_targets:
+                old_keys = context.get("device_keys", [])
+                old_server = context.get("bark_server", "")
+                if old_keys and old_server:
+                    server_targets = {old_server: old_keys}
+
+            # ── AI Processing ──
+            if skip_ai:
+                push_params, group, ai_processed = self._build_raw_params(
+                    raw_title, raw_subtitle, raw_body, sender_params, specified_group,
+                )
+            else:
+                push_params, group, ai_processed = await self._do_ai(
+                    raw_title, raw_subtitle, raw_body,
+                    sender_params, specified_group,
+                    user_data, user_key, use_history,
+                )
+
+            bark_params_str = json.dumps(
+                {k: v for k, v in push_params.items()
+                 if k not in ("title", "subtitle", "body", "group")},
+                ensure_ascii=False,
+            )
+
+            self.db.update_message_processed(
+                msg_id,
+                group_name=group,
+                title=push_params.get("title", raw_title),
+                subtitle=push_params.get("subtitle", ""),
+                body=push_params.get("body", raw_body),
+                bark_params=bark_params_str,
+                ai_processed=ai_processed,
+                status=STATUS_COMPLETED,
+            )
+
+            if key_type == "group" and user_ids:
+                self._save_group_copies(
+                    msg, user_ids, user_key, group,
+                    push_params, raw_title, raw_body, bark_params_str, ai_processed,
+                )
+
+            # ── Push to Bark ──
+            await self._do_push(msg_id, push_params, server_targets)
+
+            self._notify_clients(user_key, key_type, user_ids)
+
+        except Exception as e:
+            logger.exception("Processing failed for message %s", msg_id)
+            self.db.update_message_status(
+                msg_id,
+                status=STATUS_FAILED,
+                error_message=str(e),
+            )
+            self._notify_clients(user_key, key_type, user_ids)
+
+    def _notify_clients(self, user_key: str, key_type: str, user_ids: list):
+        if not self._hub:
+            return
+        self._hub.notify(user_key)
+        if key_type == "group" and user_ids:
+            users = get_users(self.config_dir)
+            for uid in user_ids:
+                ak = users.get(uid, {}).get("aibark_key")
+                if ak and ak != user_key:
+                    self._hub.notify(ak)
+
+    async def _do_ai(
+        self,
+        raw_title: str,
+        raw_subtitle: str,
+        raw_body: str,
+        sender_params: dict,
+        specified_group: Optional[str],
+        user_data: dict,
+        user_key: str,
+        use_history: bool,
+    ) -> tuple[dict, str, bool]:
+        """Run AI routing + handling. Raises on failure (caller decides fallback)."""
+        route_result = route_message(raw_title, raw_body, specified_group)
+
+        if route_result["source"] == "pending_ai":
+            route_result = await route_message_ai(
+                raw_title, raw_body, user_data,
+                specified_group_hint=specified_group,
+            )
+
+        handler_group = route_result["handler_group"]
+        bark_group = route_result["bark_group"]
+
+        history = None
+        if use_history:
+            history = self.db.get_recent_history(
+                user_key,
+                group_name=bark_group or handler_group,
+                count=20,
+            )
+
+        ai_result = await handle_message(
+            handler_group=handler_group,
+            raw_title=raw_title,
+            raw_subtitle=raw_subtitle,
+            raw_body=raw_body,
+            original_params=sender_params,
+            user_data=user_data,
+            history=history,
+            config_dir=self.config_dir,
+        )
+
+        ai_processed = ai_result.pop("ai_processed", True)
+        push_params: dict = {}
+
+        push_params["title"] = ai_result.get("title", raw_title)
+        push_params["body"] = ai_result.get("body", raw_body)
+        if ai_result.get("subtitle"):
+            push_params["subtitle"] = ai_result["subtitle"]
+        elif raw_subtitle:
+            push_params["subtitle"] = raw_subtitle
+
+        for k in SENDER_PARAM_KEYS:
+            if k in ai_result:
+                push_params[k] = ai_result[k]
+
+        group = bark_group or handler_group or "general"
+        push_params["group"] = group
+        for k, v in sender_params.items():
+            if k not in push_params:
+                push_params[k] = v
+
+        return push_params, group, ai_processed
+
+    @staticmethod
+    def _build_raw_params(
+        raw_title: str, raw_subtitle: str, raw_body: str,
+        sender_params: dict, specified_group: Optional[str],
+    ) -> tuple[dict, str, bool]:
+        push_params: dict = {"title": raw_title, "body": raw_body}
+        if raw_subtitle:
+            push_params["subtitle"] = raw_subtitle
+        group = specified_group or "general"
+        push_params["group"] = group
+        for k, v in sender_params.items():
+            if k not in push_params:
+                push_params[k] = v
+        return push_params, group, False
+
+    async def _do_push(
+        self, msg_id: str, push_params: dict,
+        server_targets: dict[str, list[str]],
+    ):
+        msg_url = self._build_message_url(msg_id)
+        if msg_url:
+            push_params["url"] = msg_url
+
+        push_params.pop("device_key", None)
+        push_params.pop("device_keys", None)
+
+        if not server_targets:
+            self.db.update_message_status(
+                msg_id, push_status=PUSH_FAILED,
+                error_message="No device keys or bark server",
+            )
+            return
+
+        try:
+            total_keys = sum(len(keys) for keys in server_targets.values())
+            results = await forward_to_bark_multi(server_targets, push_params)
+            failures = [r for r in results if not r.get("success")]
+            if failures:
+                logger.warning("Push partially failed for %s: %d/%d failed",
+                               msg_id, len(failures), len(results))
+                self.db.update_message_status(
+                    msg_id, push_status=PUSH_SENT,
+                    error_message=f"{len(failures)}/{len(results)} server(s) failed",
+                )
+            else:
+                self.db.update_message_status(msg_id, push_status=PUSH_SENT)
+                logger.info("Pushed message %s to %d devices across %d servers",
+                            msg_id, total_keys, len(server_targets))
+        except Exception as e:
+            logger.exception("Push failed for %s: %s", msg_id, e)
+            self.db.update_message_status(
+                msg_id, push_status=PUSH_FAILED, error_message=str(e),
+            )
+
+    async def skip_and_push_raw(self, msg_id: str):
+        """Admin action: skip AI, push raw content directly."""
+        msg = self.db.get_message(msg_id)
+        if not msg:
+            return
+
+        context = json.loads(msg.get("processing_context", "{}"))
+        raw_title = msg.get("original_title", "")
+        raw_subtitle = context.get("raw_subtitle", "")
+        raw_body = msg.get("original_body", "")
+        sender_params = context.get("sender_params", {})
+        specified_group = context.get("specified_group")
+
+        server_targets = context.get("server_targets", {})
+        if not server_targets:
+            old_keys = context.get("device_keys", [])
+            old_server = context.get("bark_server", "")
+            if old_keys and old_server:
+                server_targets = {old_server: old_keys}
+
+        push_params, group, _ = self._build_raw_params(
+            raw_title, raw_subtitle, raw_body, sender_params, specified_group,
+        )
+
+        bark_params_str = json.dumps(
+            {k: v for k, v in push_params.items()
+             if k not in ("title", "subtitle", "body", "group")},
+            ensure_ascii=False,
+        )
+
+        self.db.update_message_processed(
+            msg_id,
+            group_name=group,
+            title=raw_title,
+            subtitle=raw_subtitle,
+            body=raw_body,
+            bark_params=bark_params_str,
+            ai_processed=False,
+            status=STATUS_COMPLETED,
+        )
+
+        await self._do_push(msg_id, push_params, server_targets)
+
+        user_key = msg.get("user_key", "")
+        if self._hub and user_key:
+            self._hub.notify(user_key)
+
+    def _save_group_copies(
+        self, msg: dict, user_ids: list, primary_user_key: str,
+        group: str, push_params: dict, raw_title: str, raw_body: str,
+        bark_params_str: str, ai_processed: bool,
+    ):
+        users_config = get_users()
+        for uid in user_ids:
+            ud = users_config.get(uid, {})
+            ak = ud.get("aibark_key")
+            if ak and ak != primary_user_key:
+                self.db.save_message(
+                    user_key=ak,
+                    group_name=group,
+                    title=push_params.get("title", raw_title),
+                    subtitle=push_params.get("subtitle", ""),
+                    body=push_params.get("body", raw_body),
+                    original_title=raw_title,
+                    original_body=raw_body,
+                    bark_params=bark_params_str,
+                    ai_processed=ai_processed,
+                )
+
+    @staticmethod
+    def _build_message_url(msg_id: str) -> str:
+        admin = get_admin()
+        base = admin.get("server_url", "").rstrip("/")
+        return f"{base}/message/{msg_id}" if base else ""

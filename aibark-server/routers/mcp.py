@@ -51,16 +51,13 @@ async def mcp_endpoint(request: Request, key: str, path: str = ""):
         )
         return JSONResponse(result.get("response", {}), status_code=result.get("status_code", 200))
 
-    device_keys = resolved.get("device_keys", [])
-    if not device_keys:
+    server_targets = resolved.get("server_targets", {})
+    if not server_targets:
         return JSONResponse({"error": "No device keys found"}, status_code=400)
 
-    bark_server = resolved.get("bark_server", "")
-    if not bark_server:
-        admin = get_admin()
-        bark_server = admin.get("bark_server", "https://api.day.app")
-
-    first_key = device_keys[0]
+    # MCP proxies to the first device key on its server
+    first_server = next(iter(server_targets))
+    first_key = server_targets[first_server][0]
     mcp_path = f"mcp/{first_key}"
     if path:
         mcp_path += f"/{path}"
@@ -73,7 +70,7 @@ async def mcp_endpoint(request: Request, key: str, path: str = ""):
             body = {}
 
     result = await proxy_raw_request(
-        bark_server=bark_server,
+        bark_server=first_server,
         path=mcp_path,
         method=request.method,
         body=body,

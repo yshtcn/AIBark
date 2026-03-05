@@ -2,10 +2,9 @@
 Step 1: Route message to a group.
 
 Priority:
-1. Message specifies group → use it (if exists in system, use directly;
-   if not, check group_mapping; either way Bark push keeps original group)
+1. Message specifies group → if it exists in system, use directly
 2. Keyword match → fast path, no AI call
-3. AI routing → call AI to decide
+3. AI routing → call AI to decide (also handles unknown specified groups)
 """
 import logging
 from typing import Optional
@@ -35,14 +34,12 @@ def route_message(
     """
     Synchronous routing logic (keyword match + specified group).
     Returns: {
-        "handler_group": str,   # group to use for AI handler (always a valid system group)
+        "handler_group": str,   # group to use for AI handler
         "bark_group": str,      # group to set in Bark push params
         "source": str,          # "specified" | "keyword" | "pending_ai"
     }
     """
     groups = _get_groups(config_dir)
-    router_config = _get_router_config(config_dir)
-    mapping = router_config.get("group_mapping", {})
 
     if specified_group:
         if specified_group in groups:
@@ -52,21 +49,15 @@ def route_message(
                 "source": "specified",
             }
 
-        mapped = mapping.get(specified_group)
-        if mapped and mapped in groups:
-            logger.info("Group '%s' mapped to '%s'", specified_group, mapped)
-            return {
-                "handler_group": mapped,
-                "bark_group": specified_group,
-                "source": "specified",
-            }
-
-        default = _default_group(groups)
-        logger.info("Group '%s' not in system, mapped to default '%s'", specified_group, default)
+        # Unknown group name → let AI decide which system group to use
+        logger.info(
+            "Group '%s' not in system, will use AI routing to find best match",
+            specified_group,
+        )
         return {
-            "handler_group": default,
+            "handler_group": None,
             "bark_group": specified_group,
-            "source": "specified",
+            "source": "pending_ai",
         }
 
     kw_match = _match_by_keywords(message_title, message_body, groups)
@@ -89,9 +80,12 @@ async def route_message_ai(
     message_body: str,
     user_data: Optional[dict] = None,
     config_dir: Optional[str] = None,
+    specified_group_hint: Optional[str] = None,
 ) -> dict:
     """
-    AI routing call. Only used when route_message returns source='pending_ai'.
+    AI routing call. Used when:
+    - No keyword match and no specified group
+    - Specified group is not a known system group (AI decides best match)
     Returns: {"handler_group": str, "bark_group": str, "source": "ai"}
     """
     groups = _get_groups(config_dir)
@@ -112,6 +106,8 @@ async def route_message_ai(
     system_prompt = base_prompt + "\n\n可选分组：\n" + "\n".join(group_descriptions)
 
     user_message = ""
+    if specified_group_hint:
+        user_message += f"发送方指定的组名: {specified_group_hint}\n"
     if message_title:
         user_message += f"标题: {message_title}\n"
     user_message += f"内容: {message_body}" if message_body else "(空消息)"
@@ -123,6 +119,8 @@ async def route_message_ai(
         models_config = get_models_config(config_dir)
         router_model_group = models_config.get("default_Router")
 
+    bark_group = specified_group_hint
+
     try:
         result = await call_ai_model(
             system_prompt=system_prompt,
@@ -133,15 +131,23 @@ async def route_message_ai(
         group_name = result.strip().strip("'\"").strip()
 
         if group_name in groups:
-            logger.info("AI routed message to group: %s", group_name)
-            return {"handler_group": group_name, "bark_group": group_name, "source": "ai"}
+            logger.info("AI routed message to group: %s (hint: %s)", group_name, specified_group_hint)
+            return {
+                "handler_group": group_name,
+                "bark_group": bark_group or group_name,
+                "source": "ai",
+            }
 
         logger.warning("AI returned unknown group '%s', using default", group_name)
     except Exception as e:
         logger.exception("AI routing failed: %s", e)
 
     default = _default_group(groups)
-    return {"handler_group": default, "bark_group": default, "source": "ai_fallback"}
+    return {
+        "handler_group": default,
+        "bark_group": bark_group or default,
+        "source": "ai_fallback",
+    }
 
 
 def _match_by_keywords(title: str, body: str, groups: dict) -> Optional[str]:

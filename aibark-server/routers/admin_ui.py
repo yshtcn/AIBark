@@ -134,6 +134,7 @@ tr:hover td{background:#fafbff}
       <div class="nav-item" data-panel="groups">用户组</div>
       <div class="nav-item" data-panel="prompts">AI 分组与提示词</div>
       <div class="nav-item" data-panel="models">AI 模型</div>
+      <div class="nav-item" data-panel="queue">处理队列</div>
       <div class="nav-item" data-panel="messages">消息记录</div>
       <div class="nav-item" data-panel="settings">系统设置</div>
     </div>
@@ -146,6 +147,8 @@ tr:hover td{background:#fafbff}
             <tr><td style="font-weight:500">用户数</td><td id="ov-users">-</td></tr>
             <tr><td style="font-weight:500">AI 分组数</td><td id="ov-groups">-</td></tr>
             <tr><td style="font-weight:500">消息总数</td><td id="ov-messages">-</td></tr>
+            <tr><td style="font-weight:500">队列待处理</td><td id="ov-queue-pending" style="color:#e67e22">-</td></tr>
+            <tr><td style="font-weight:500">队列失败</td><td id="ov-queue-failed" style="color:#e74c3c">-</td></tr>
           </table>
         </div>
       </div>
@@ -190,9 +193,8 @@ tr:hover td{background:#fafbff}
           <div class="form-row"><label>路由器使用的模型组</label>
             <input type="text" id="routerModelGroup" placeholder="default_group">
           </div>
-          <div class="form-row"><label>组名映射（不存在的组名 → 已有组名）</label>
-            <textarea id="routerMapping" rows="2" placeholder='{"stock": "finance", "crypto": "finance"}'></textarea>
-            <div class="hint">JSON 格式，当消息指定的组在系统中不存在时，映射到已有组处理</div>
+          <div class="form-row">
+            <div class="hint" style="background:#e8f0fe;padding:8px 12px;border-radius:6px;margin-top:4px">当消息指定了系统中不存在的组名时，AI 路由器会自动判断应该使用哪个系统组的模型和提示词来处理。发送方指定的组名会作为参考线索传给 AI。</div>
           </div>
           <div style="margin-top:.75rem"><button class="btn-primary" onclick="saveRouter()">保存路由器配置</button></div>
         </div>
@@ -211,6 +213,32 @@ tr:hover td{background:#fafbff}
           <tbody id="modelsTable"></tbody></table>
         </div>
         <div class="card" id="modelGroupsDisplay"></div>
+      </div>
+
+      <div class="panel" id="panel-queue">
+        <h2>处理队列</h2>
+        <div class="card"><h3>队列统计</h3>
+          <table>
+            <tr><td style="width:140px;font-weight:500">待处理</td><td id="q-pending" style="color:#e67e22;font-weight:600">-</td></tr>
+            <tr><td style="font-weight:500">处理中</td><td id="q-processing" style="color:#3498db;font-weight:600">-</td></tr>
+            <tr><td style="font-weight:500">已完成</td><td id="q-completed" style="color:#27ae60">-</td></tr>
+            <tr><td style="font-weight:500">失败</td><td id="q-failed" style="color:#e74c3c;font-weight:600">-</td></tr>
+            <tr><td style="font-weight:500">推送待发</td><td id="q-push-pending">-</td></tr>
+            <tr><td style="font-weight:500">推送失败</td><td id="q-push-failed" style="color:#e74c3c">-</td></tr>
+          </table>
+        </div>
+        <div class="toolbar">
+          <select id="qStatusFilter" style="padding:6px 10px;border:1px solid #ddd;border-radius:6px">
+            <option value="">全部状态</option>
+            <option value="pending">待处理</option>
+            <option value="processing">处理中</option>
+            <option value="failed">失败</option>
+            <option value="completed">已完成</option>
+          </select>
+          <button class="btn-sm" onclick="loadQueueMessages()">查询</button>
+          <button class="btn-primary" onclick="retryAllFailed()" style="margin-left:8px">重试所有失败</button>
+        </div>
+        <div class="card" id="queueDisplay"><p style="color:#888">加载中...</p></div>
       </div>
 
       <div class="panel" id="panel-messages">
@@ -298,7 +326,7 @@ document.querySelectorAll('.nav-item').forEach(item => {
     document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
     item.classList.add('active');
     document.getElementById('panel-'+item.dataset.panel).classList.add('active');
-    ({overview:loadOverview,users:loadUsers,groups:loadGroups,prompts:loadPrompts,models:loadModels,messages:loadMessages,settings:loadSettings})[item.dataset.panel]?.();
+    ({overview:loadOverview,users:loadUsers,groups:loadGroups,prompts:loadPrompts,models:loadModels,queue:loadQueue,messages:loadMessages,settings:loadSettings})[item.dataset.panel]?.();
   });
 });
 
@@ -331,12 +359,15 @@ function closeModal() { document.getElementById('modalBg').classList.remove('sho
 
 /* ---- Overview ---- */
 async function loadOverview() {
-  const [u, p, m] = await Promise.all([api('/users'), api('/prompts'), api('/messages?limit=1')]);
+  const [u, p, m, q] = await Promise.all([api('/users'), api('/prompts'), api('/messages?limit=1'), api('/queue/stats')]);
   document.getElementById('ov-status').textContent = '运行中';
   document.getElementById('ov-users').textContent = Object.keys(u.data||{}).length;
   const groups = (p.data||{}).groups||{};
   document.getElementById('ov-groups').textContent = Object.keys(groups).length;
   document.getElementById('ov-messages').textContent = (m.count!==undefined) ? m.count+'+' : '-';
+  const qs = (q.data||{}).status||{};
+  document.getElementById('ov-queue-pending').textContent = (qs.pending||0)+(qs.processing||0);
+  document.getElementById('ov-queue-failed').textContent = qs.failed||0;
 }
 
 /* ---- Users ---- */
@@ -424,7 +455,6 @@ async function loadPrompts() {
   const router = _promptsData.router || {};
   document.getElementById('routerPrompt').value = router.system_prompt || '';
   document.getElementById('routerModelGroup').value = router.model_group || '';
-  document.getElementById('routerMapping').value = JSON.stringify(router.group_mapping || {}, null, 2);
 
   const groups = _promptsData.groups || {};
   const el = document.getElementById('promptGroupsList');
@@ -444,12 +474,9 @@ async function loadPrompts() {
   el.innerHTML = h;
 }
 async function saveRouter() {
-  let mapping = {};
-  try { mapping = JSON.parse(document.getElementById('routerMapping').value || '{}'); } catch(e) { toast('映射 JSON 格式错误',true); return; }
   _promptsData.router = {
     system_prompt: document.getElementById('routerPrompt').value.trim(),
     model_group: document.getElementById('routerModelGroup').value.trim(),
-    group_mapping: mapping,
   };
   await fetch(API+'/prompts',{method:'POST',headers:{'Authorization':'Bearer '+TOKEN,'Content-Type':'application/json'},body:JSON.stringify(_promptsData)});
   toast('路由器配置已保存'); loadPrompts();
@@ -582,6 +609,107 @@ async function deleteModel(alias) {
   toast('已删除'); loadModels();
 }
 
+/* ---- Status helpers ---- */
+function _statusTag(status, pushStatus) {
+  const colors = {pending:'background:#fff3cd;color:#856404',processing:'background:#cce5ff;color:#004085',completed:'background:#d4edda;color:#155724',failed:'background:#f8d7da;color:#721c24'};
+  const labels = {pending:'待处理',processing:'处理中',completed:'已完成',failed:'失败'};
+  let h = '';
+  if (status && status !== 'completed') h += `<span class="tag" style="${colors[status]||''}">${labels[status]||esc(status)}</span>`;
+  if (pushStatus === 'failed') h += `<span class="tag" style="${colors.failed}">推送失败</span>`;
+  return h;
+}
+
+/* ---- Queue ---- */
+async function loadQueue() {
+  await Promise.all([loadQueueStats(), loadQueueMessages()]);
+}
+async function loadQueueStats() {
+  const r = await api('/queue/stats');
+  const s = (r.data||{}).status||{};
+  const ps = (r.data||{}).push_status||{};
+  document.getElementById('q-pending').textContent = s.pending||0;
+  document.getElementById('q-processing').textContent = s.processing||0;
+  document.getElementById('q-completed').textContent = s.completed||0;
+  document.getElementById('q-failed').textContent = s.failed||0;
+  document.getElementById('q-push-pending').textContent = ps.pending||0;
+  document.getElementById('q-push-failed').textContent = ps.failed||0;
+}
+async function loadQueueMessages() {
+  const status = document.getElementById('qStatusFilter').value;
+  let url = '/queue/messages?limit=50';
+  if (status) url += '&status='+status;
+  const r = await api(url);
+  const msgs = r.data||[];
+  const el = document.getElementById('queueDisplay');
+  if (!msgs.length) { el.innerHTML='<p style="color:#888">暂无相关消息</p>'; return; }
+  let h='';
+  for (const m of msgs) {
+    const statusTag = _statusTag(m.status, m.push_status);
+    const ts = m.created_at ? new Date(m.created_at*1000).toLocaleString('zh-CN') : '';
+    const retryInfo = m.retry_count>0 ? `<span class="tag" style="background:#e8e8e8;color:#666">重试${m.retry_count}次</span>` : '';
+    const errInfo = m.error_message ? `<div style="color:#e74c3c;font-size:.8rem;margin-top:3px">${esc(m.error_message.substring(0,200))}</div>` : '';
+    let btns = '';
+    if (m.status==='failed'||m.status==='pending') {
+      btns += `<button class="btn-sm" onclick="event.stopPropagation();retryOne('${esc(m.id)}')" title="重新排队处理">重试</button> `;
+      btns += `<button class="btn-sm" onclick="event.stopPropagation();skipOne('${esc(m.id)}')" title="跳过AI，原文推送">跳过</button> `;
+      btns += `<button class="btn-sm" onclick="event.stopPropagation();showEditQueue('${esc(m.id)}')" title="编辑内容后重发">编辑</button> `;
+    }
+    btns += `<button class="btn-sm danger" onclick="event.stopPropagation();deleteOne('${esc(m.id)}')" title="删除此消息">删除</button>`;
+    h+=`<div class="msg-item" onclick="showMsgDetail('${esc(m.id)}')">
+      <div style="display:flex;align-items:center;gap:6px">${statusTag}${retryInfo}<span class="tag">${esc(m.group_name||'-')}</span><span class="msg-title" style="flex:1">${esc(m.original_title||m.title||'(无标题)')}</span><span style="color:#999;font-size:.78rem">${ts}</span></div>
+      <div class="msg-body" style="margin-top:4px">${esc((m.original_body||m.body||'').substring(0,120))}</div>${errInfo}
+      <div style="margin-top:6px;display:flex;gap:4px;justify-content:flex-end">${btns}</div></div>`;
+  }
+  el.innerHTML=h;
+}
+async function retryOne(msgId) {
+  await fetch(API+'/queue/retry/'+msgId,{method:'POST',headers:{'Authorization':'Bearer '+TOKEN}});
+  toast('已加入重试队列'); loadQueue();
+}
+async function skipOne(msgId) {
+  if (!confirm('跳过 AI 处理，直接推送原始内容？')) return;
+  const r = await fetch(API+'/queue/skip/'+msgId,{method:'POST',headers:{'Authorization':'Bearer '+TOKEN}});
+  const d = await r.json();
+  toast(d.message||'已推送'); loadQueue();
+}
+async function deleteOne(msgId) {
+  if (!confirm('确定删除此消息？此操作不可恢复。')) return;
+  await fetch(API+'/queue/'+msgId,{method:'DELETE',headers:{'Authorization':'Bearer '+TOKEN}});
+  toast('已删除'); loadQueue();
+}
+function showEditQueue(msgId) {
+  fetch('/message/'+msgId,{headers:{'Accept':'application/json'}}).then(r=>r.json()).then(data=>{
+    if (data.code!==200) { toast('消息不存在',true); return; }
+    const m = data.data;
+    openModal(`<h3>编辑消息</h3>
+      <div class="form-row"><label>标题</label><input type="text" id="eq-title" value="${esc(m.original_title||m.title||'')}"></div>
+      <div class="form-row"><label>内容</label><textarea id="eq-body" rows="5">${esc(m.original_body||m.body||'')}</textarea></div>
+      <div class="form-row"><label>分组名</label><input type="text" id="eq-group" value="${esc(m.group_name||'')}" placeholder="留空自动路由"></div>
+      <div class="modal-actions">
+        <button class="btn-secondary" onclick="closeModal()">取消</button>
+        <button class="btn-warning" onclick="doEditQueue('${esc(msgId)}','skip')">修改后直接推送</button>
+        <button class="btn-primary" onclick="doEditQueue('${esc(msgId)}','requeue')">修改后重新排队</button>
+      </div>`);
+  }).catch(()=>toast('加载失败',true));
+}
+async function doEditQueue(msgId, action) {
+  const body = {
+    title: document.getElementById('eq-title').value.trim(),
+    body: document.getElementById('eq-body').value.trim(),
+    group_name: document.getElementById('eq-group').value.trim() || undefined,
+    action: action,
+  };
+  const r = await fetch(API+'/queue/edit/'+msgId,{method:'POST',headers:{'Authorization':'Bearer '+TOKEN,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const d = await r.json();
+  closeModal(); toast(d.message||'已完成'); loadQueue();
+}
+async function retryAllFailed() {
+  if (!confirm('确定重试所有失败消息？')) return;
+  const r = await fetch(API+'/queue/retry-all',{method:'POST',headers:{'Authorization':'Bearer '+TOKEN}});
+  const d = await r.json();
+  toast(d.message||'已重试'); loadQueue();
+}
+
 /* ---- Messages ---- */
 async function loadMessages() {
   const uk = document.getElementById('msgUserFilter').value;
@@ -595,10 +723,11 @@ async function loadMessages() {
   let h='';
   for (const m of msgs) {
     const aiTag = m.ai_processed ? '<span class="tag" style="background:#d4edda;color:#155724">AI</span>' : '<span class="tag" style="background:#f8d7da;color:#721c24">原文</span>';
+    const statusTag = _statusTag(m.status, m.push_status);
     const ts = m.created_at ? new Date(m.created_at*1000).toLocaleString('zh-CN') : '';
     h+=`<div class="msg-item" onclick="showMsgDetail('${esc(m.id)}')">
-      <div style="display:flex;align-items:center;gap:6px">${aiTag}<span class="tag">${esc(m.group_name||'-')}</span><span class="msg-title" style="flex:1">${esc(m.title||'(无标题)')}</span><span style="color:#999;font-size:.78rem">${ts}</span></div>
-      <div class="msg-body" style="margin-top:4px">${esc((m.body||'').substring(0,120))}${(m.body||'').length>120?'...':''}</div></div>`;
+      <div style="display:flex;align-items:center;gap:6px">${aiTag}${statusTag}<span class="tag">${esc(m.group_name||'-')}</span><span class="msg-title" style="flex:1">${esc(m.title||m.original_title||'(无标题)')}</span><span style="color:#999;font-size:.78rem">${ts}</span></div>
+      <div class="msg-body" style="margin-top:4px">${esc((m.body||m.original_body||'').substring(0,120))}${(m.body||m.original_body||'').length>120?'...':''}</div></div>`;
   }
   el.innerHTML=h;
 }
