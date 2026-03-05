@@ -1,5 +1,7 @@
 import os
+import json
 import logging
+from pathlib import Path
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -18,6 +20,19 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
 )
 logger = logging.getLogger(__name__)
+
+def _load_version() -> str:
+    for base in (Path(__file__).parent.parent, Path(__file__).parent):
+        p = base / "version.json"
+        if p.exists():
+            try:
+                return json.loads(p.read_text(encoding="utf-8")).get("server", "unknown")
+            except Exception:
+                pass
+    return "unknown"
+
+SERVER_VERSION = _load_version()
+logger.info("AIBark Server v%s starting", SERVER_VERSION)
 
 CONFIG_DIR = os.environ.get("AIBARK_CONFIG_DIR", None)
 DATA_DIR = os.environ.get("AIBARK_DATA_DIR", None)

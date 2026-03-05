@@ -21,6 +21,21 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+
+def _load_version() -> str:
+    for base in (Path(__file__).parent.parent, Path(__file__).parent):
+        p = base / "version.json"
+        if p.exists():
+            try:
+                return json.loads(p.read_text(encoding="utf-8")).get("client", "unknown")
+            except Exception:
+                pass
+    return "unknown"
+
+
+CLIENT_VERSION = _load_version()
+logger.info("AIBark Client v%s starting", CLIENT_VERSION)
+
 LONG_POLL_TIMEOUT = 300
 RETRY_DELAY = 10
 

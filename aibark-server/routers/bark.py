@@ -42,14 +42,17 @@ def _build_message_url(msg_id: str) -> str:
 
 
 async def _extract_params(request: Request, path_parts: dict) -> dict[str, Any]:
-    """Extract Bark params from path segments, query params, and request body."""
+    """Extract Bark params from path segments, query params, and request body.
+    Priority: POST body > query params > path segments."""
     params: dict[str, Any] = {}
     params.update(path_parts)
 
-    if request.method == "GET":
-        for k, v in request.query_params.items():
-            params[k] = v
-    else:
+    # Always read query params (lower priority)
+    for k, v in request.query_params.items():
+        params[k] = v
+
+    # For POST/PUT etc, read body and override query params (higher priority)
+    if request.method != "GET":
         content_type = request.headers.get("content-type", "")
         if "json" in content_type:
             try:
@@ -206,6 +209,14 @@ async def push_endpoint(request: Request):
             {"code": 400, "message": "device_key is required"},
             status_code=400,
         )
+    return await _handle_push(key, params)
+
+
+@router.api_route("/{key}", methods=["GET", "POST"])
+@router.api_route("/{key}/", methods=["GET", "POST"])
+async def push_with_key_only(request: Request, key: str):
+    """/:key — all params from query string or POST body."""
+    params = await _extract_params(request, {})
     return await _handle_push(key, params)
 
 
