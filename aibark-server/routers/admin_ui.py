@@ -804,9 +804,13 @@ function _renderRelaySteps(steps) {
       }
       boxHtml += _renderDebugSection(s.debug);
     } else if (s.step===2) {
-      detail = `分组提示词: <strong>${esc(s.group||'-')}</strong>`;
-      if (s.model) detail += ` &nbsp;|&nbsp; 使用模型: <code>${esc(s.model)}</code>`;
-      if (!s.ai_processed) detail += ' &nbsp;<span style="color:#856404;background:#fff3cd;padding:1px 5px;border-radius:3px;font-size:.75rem">无提示词，原文输出</span>';
+      detail = `分组: <strong>${esc(s.group||'-')}</strong>`;
+      if (s.source==='direct') {
+        detail += ' &nbsp;<span style="color:#856404;background:#fff3cd;padding:1px 5px;border-radius:3px;font-size:.75rem">direct 直发</span>';
+      } else if (s.model) {
+        detail += ` &nbsp;|&nbsp; 使用模型: <code>${esc(s.model)}</code>`;
+      }
+      if (!s.ai_processed && s.source!=='direct') detail += ' &nbsp;<span style="color:#856404;background:#fff3cd;padding:1px 5px;border-radius:3px;font-size:.75rem">无提示词，原文输出</span>';
       if (s.output) {
         const t = s.output.title||'', b = (s.output.body||'').substring(0,150);
         boxHtml = `<div class="rl-box"><div class="rl-box-lbl">AI 输出</div>${t?'<div class="rl-fld"><span>标题</span><span>'+esc(t)+'</span></div>':''}${b?'<div class="rl-fld"><span>内容</span><span>'+esc(b)+(s.output.body&&s.output.body.length>150?'...':'')+'</span></div>':''}</div>`;

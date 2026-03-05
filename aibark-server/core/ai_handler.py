@@ -1,11 +1,13 @@
 """
 Step 2: Process message using the group's dedicated AI model and prompt.
 
-- Uses the group's handler_model_group and handler_prompt
-- Receives route_context from Step 1 (Router AI JSON) for richer context
-- AI returns JSON with title and body (and optionally other Bark params)
-- Original message params (level, sound, etc.) are NOT overridden by AI
-- Group default_params fill in anything not set by message or AI
+- handler_prompt: only describes the group's purpose and transformation rules
+  (no hardcoded JSON format — system appends a dynamic Bark parameter schema)
+- If handler_model_group == "direct" (case-insensitive): skip AI, push as-is
+- Priority for final Bark params:
+  1. original_params (sender-specified) — never overridden
+  2. AI-generated params
+  3. Group default_params — fill remaining gaps
 """
 import json
 import logging
@@ -15,6 +17,81 @@ from core.ai_client import call_ai_model
 from core.config_manager import get_prompts, get_models_config
 
 logger = logging.getLogger(__name__)
+
+# All Bark optional parameters with human-readable descriptions
+BARK_PARAM_DOCS: dict[str, str] = {
+    "subtitle":   "副标题",
+    "level":      '推送优先级: "active"（默认）| "timeSensitive"（时效性强）| "passive"（静默）',
+    "sound":      "推送铃声名称（如 glass、bell、alarm）",
+    "badge":      "应用角标数字（整数）",
+    "icon":       "自定义推送图标 URL",
+    "image":      "消息附图 URL",
+    "isArchive":  "是否归档到历史: 1=是",
+    "volume":     "铃声音量: 0-10",
+    "call":       "是否持续响铃直到打开: 1=是",
+    "copy":       "长按自动复制的文本（留空则复制 body）",
+    "autoCopy":   "是否自动复制到剪贴板: 1=是",
+    "action":     "通知操作按钮 JSON（高级用法）",
+    "ciphertext": "加密推送内容（高级用法）",
+}
+
+
+def _build_handler_system_prompt(
+    handler_prompt: str,
+    original_params: dict,
+    default_params: dict,
+) -> str:
+    """
+    Append a dynamic Bark parameter schema section to the group's handler_prompt.
+
+    The schema classifies every Bark parameter into:
+      - Required output: title, body
+      - Optional output: all other Bark params (AI may choose to set them)
+      - Sender-specified: values already fixed by the message source → AI output ignored
+      - Group defaults: values pre-set in group config → AI may override or leave unchanged
+    """
+    # Collect sender-specified and group-default param keys (Bark optional params only)
+    sender_specified: dict[str, Any] = {
+        k: original_params[k]
+        for k in BARK_PARAM_DOCS
+        if k in original_params and original_params[k] is not None and str(original_params[k]) != ""
+    }
+
+    lines: list[str] = [
+        handler_prompt.rstrip(),
+        "",
+        "---",
+        "【输出规范 — 系统自动附加，严格遵守】",
+        "以 JSON 格式返回，不要输出任何其他内容。",
+        "",
+        "必须包含的字段：",
+        '  "title"  : 标题（字符串）',
+        '  "body"   : 正文（字符串）',
+        "",
+        "可选字段（根据消息内容判断是否需要设置）：",
+    ]
+
+    for k, desc in BARK_PARAM_DOCS.items():
+        if k == "subtitle":
+            continue  # handled below after required
+        if k in sender_specified:
+            continue  # skip — will show in "sender-specified" section
+        if k in default_params and default_params[k] is not None and str(default_params[k]) != "":
+            lines.append(f'  "{k}" : {desc}  [分组默认值: {default_params[k]}，如无特殊原因可不更改]')
+        else:
+            lines.append(f'  "{k}" : {desc}')
+
+    # subtitle is optional too
+    if "subtitle" not in sender_specified:
+        lines.append('  "subtitle" : 副标题（可不设置）')
+
+    if sender_specified:
+        lines.append("")
+        lines.append("以下字段已由消息源指定，即使你输出也会被忽略，无需处理：")
+        for k, v in sender_specified.items():
+            lines.append(f'  "{k}" : {v}  ({BARK_PARAM_DOCS.get(k, "")})')
+
+    return "\n".join(lines)
 
 
 async def handle_message(
@@ -31,20 +108,9 @@ async def handle_message(
     """
     Process message content using the group's AI model and prompt.
 
-    Args:
-        handler_group: The group to use for AI processing
-        raw_title, raw_subtitle, raw_body: Original message content
-        original_params: Params from the sender (level, sound, etc.) — these take priority
-        user_data: User config data
-        history: Recent message history for context
-        route_context: JSON output from the Router AI (Step 1), passed as context to Handler AI
+    If handler_model_group is 'direct' (case-insensitive), skip AI and push as-is.
 
-    Returns:
-        Dict with final Bark push params plus "ai_processed" and "model_used".
-        Priority order:
-        1. original_params (sender-specified) — never overridden
-        2. AI-generated params (title, body, and optionally others)
-        3. Group default_params — fill remaining gaps
+    Returns dict with final Bark push params plus 'ai_processed', 'model_used', '_debug'.
     """
     prompts_config = get_prompts(config_dir)
     groups = prompts_config.get("groups", {})
@@ -60,11 +126,22 @@ async def handle_message(
         models_config = get_models_config(config_dir)
         handler_model_group = models_config.get("default_MessageHandler")
 
+    # ── Direct passthrough: skip AI ──
+    if handler_model_group and handler_model_group.strip().lower() == "direct":
+        logger.info("Group '%s' is set to 'direct', skipping Handler AI", handler_group)
+        result = _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False, "direct")
+        result["_debug"] = {"note": f"分组 '{handler_group}' 设置为 direct，跳过 Handler AI，原文直发"}
+        return result
+
     if not handler_prompt:
         logger.warning("No handler_prompt for group '%s', returning raw content", handler_group)
-        return _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False, "")
+        result = _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False, "")
+        result["_debug"] = {"note": f"分组 '{handler_group}' 无 handler_prompt，原文输出"}
+        return result
 
-    user_message = _build_user_message(raw_title, raw_subtitle, raw_body, route_context)
+    # Build augmented system prompt with dynamic Bark schema
+    system_prompt = _build_handler_system_prompt(handler_prompt, original_params, default_params)
+    user_message = _build_user_message(raw_title, raw_subtitle, raw_body)
 
     ai_history = []
     if history:
@@ -76,7 +153,7 @@ async def handle_message(
 
     try:
         content, model_nickname = await call_ai_model(
-            system_prompt=handler_prompt,
+            system_prompt=system_prompt,
             user_message=user_message,
             model_group=handler_model_group,
             config_dir=config_dir,
@@ -85,7 +162,7 @@ async def handle_message(
         )
 
         debug_info = {
-            "system_prompt": handler_prompt,
+            "system_prompt": system_prompt,
             "user_message": user_message,
             "raw_response": content,
         }
@@ -118,10 +195,8 @@ def _build_user_message(
     title: str,
     subtitle: str,
     body: str,
-    route_context: Optional[dict] = None,  # reserved, not injected into message
 ) -> str:
-    """Build the user message for Handler AI. Only contains the original message content.
-    The two relay steps are isolated: Handler AI never sees Router AI's output."""
+    """Build the user message for Handler AI (original content only, isolated from Router)."""
     parts = []
     if title:
         parts.append(f"标题: {title}")
@@ -148,7 +223,8 @@ def _parse_ai_response(response: str) -> dict:
     return {}
 
 
-BARK_OPTIONAL_KEYS = {"level", "sound", "call", "badge", "icon", "image", "isArchive", "volume"}
+# Bark optional parameters that AI may set (title/body/subtitle handled separately)
+BARK_OPTIONAL_KEYS = frozenset(BARK_PARAM_DOCS.keys()) - {"subtitle"}
 
 
 def _build_result(

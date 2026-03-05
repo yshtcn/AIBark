@@ -231,6 +231,14 @@ def _parse_route_response(content: str) -> dict:
 
 
 def _match_by_keywords(title: str, body: str, groups: dict) -> Optional[str]:
+    """
+    Match message against group keywords.
+
+    Matching order:
+    - Groups are iterated in the order they appear in prompts.json (insertion order, Python 3.7+).
+    - Within each group, keywords are checked front-to-back.
+    - First match wins — put higher-priority groups and keywords earlier in the config.
+    """
     text = f"{title} {body}".lower()
     for gname, gconfig in groups.items():
         for kw in gconfig.get("keywords", []):

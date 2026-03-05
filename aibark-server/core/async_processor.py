@@ -248,12 +248,14 @@ class AsyncProcessor:
         handler_model = ai_result.pop("model_used", "")
         handler_debug = ai_result.pop("_debug", {})
 
+        step2_name = "直发" if handler_model == "direct" else "处理"
         relay_steps.append({
             "step": 2,
-            "name": "处理",
+            "name": step2_name,
             "group": handler_group,
-            "model": handler_model,
+            "model": handler_model if handler_model != "direct" else "",
             "ai_processed": ai_processed,
+            "source": "direct" if handler_model == "direct" else "",
             "output": {
                 "title": ai_result.get("title", raw_title),
                 "body": ai_result.get("body", raw_body),
@@ -266,7 +268,7 @@ class AsyncProcessor:
         model_parts = []
         if router_model:
             model_parts.append(f"router:{router_model}")
-        if handler_model:
+        if handler_model and handler_model != "direct":
             model_parts.append(f"handler:{handler_model}")
         combined_model = ", ".join(model_parts)
 

@@ -93,14 +93,17 @@ def _render_relay_steps(steps: list) -> str:
         elif step_num == 2:
             group = s.get("group") or "-"
             ai_done = s.get("ai_processed", True)
+            step2_source = s.get("source", "")
             out = s.get("output", {})
             out_title = _esc(out.get("title") or "")
             out_body = _esc(out.get("body") or "")
 
-            detail = f"分组提示词: <strong>{_esc(group)}</strong>"
-            if model:
+            detail = f"分组: <strong>{_esc(group)}</strong>"
+            if step2_source == "direct":
+                detail += ' &nbsp;<span style="color:#856404;background:#fff3cd;padding:1px 6px;border-radius:3px;font-size:.8rem">direct 直发</span>'
+            elif model:
                 detail += f" &nbsp;|&nbsp; 使用模型: <code>{_esc(model)}</code>"
-            if not ai_done:
+            if not ai_done and step2_source != "direct":
                 detail += ' &nbsp;<span style="color:#856404;background:#fff3cd;padding:1px 6px;border-radius:3px;font-size:.8rem">无提示词，原文输出</span>'
             out_box = ""
             if out_title or out_body:
