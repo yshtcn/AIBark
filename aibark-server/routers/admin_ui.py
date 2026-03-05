@@ -108,6 +108,19 @@ tr:hover td{background:#fafbff}
 .group-card h4 .actions{margin-left:auto;display:flex;gap:4px}
 .group-card .desc{color:#666;font-size:.85rem}
 .group-card .meta{color:#888;font-size:.82rem;margin-top:6px}
+
+.rl-step{display:flex;gap:.75rem;margin-bottom:1rem;position:relative}
+.rl-step:not(:last-child)::after{content:"";position:absolute;left:13px;top:28px;bottom:-1rem;width:2px;background:#e8e8e8}
+.rl-dot{width:28px;height:28px;border-radius:50%;background:#1a73e8;color:#fff;display:flex;align-items:center;justify-content:center;font-size:.78rem;font-weight:600;flex-shrink:0;z-index:1}
+.rl-cnt{flex:1;padding-top:3px}
+.rl-ttl{font-weight:600;font-size:.85rem;color:#333;margin-bottom:3px}
+.rl-dtl{font-size:.8rem;color:#555;line-height:1.6}
+.rl-dtl code{background:#f0f4ff;padding:1px 4px;border-radius:3px;font-family:monospace;color:#1a73e8;font-size:.78rem}
+.rl-box{background:#f8f9fa;border-radius:5px;padding:6px 10px;margin-top:6px;font-size:.78rem}
+.rl-box-lbl{font-size:.7rem;color:#888;font-weight:600;text-transform:uppercase;margin-bottom:3px}
+.rl-fld{display:flex;gap:6px;margin-top:2px}
+.rl-fld>span:first-child{color:#888;min-width:30px;flex-shrink:0}
+.rl-fld>span:last-child{color:#333;word-break:break-word}
 </style>
 </head>
 <body>
@@ -718,6 +731,41 @@ async function retryAllFailed() {
   toast(d.message||'已重试'); loadQueue();
 }
 
+/* ---- Relay steps renderer ---- */
+const _RL_SOURCE = {specified:'直接指定',mapped:'分组映射',keyword:'关键词匹配',ai:'AI 路由',ai_fallback:'AI 路由（降级）',skip_ai:'跳过 AI',pending_ai:'等待 AI'};
+function _renderRelaySteps(steps) {
+  if (!steps||!steps.length) return '';
+  let items = '';
+  for (const s of steps) {
+    const num = s.step||'';
+    const src = _RL_SOURCE[s.source]||s.source||'';
+    let detail = '', boxHtml = '';
+    if (s.step===1) {
+      detail = `路由来源: <strong>${src}</strong>`;
+      if (s.input?.specified_group) detail += ` &nbsp;|&nbsp; 发送方指定: <code>${esc(s.input.specified_group)}</code>`;
+      detail += `<br>处理分组: <strong>${esc(s.handler_group||'-')}</strong>`;
+      if (s.bark_group && s.bark_group!==s.handler_group) detail += ` &nbsp;|&nbsp; Bark 分组: <code>${esc(s.bark_group)}</code>`;
+      if (s.model) detail += `<br>使用模型: <code>${esc(s.model)}</code>`;
+      if (s.input) {
+        const t = s.input.title||'', b = (s.input.body||'').substring(0,150);
+        boxHtml = `<div class="rl-box"><div class="rl-box-lbl">输入</div>${t?'<div class="rl-fld"><span>标题</span><span>'+esc(t)+'</span></div>':''}${b?'<div class="rl-fld"><span>内容</span><span>'+esc(b)+(s.input.body&&s.input.body.length>150?'...':'')+'</span></div>':''}</div>`;
+      }
+    } else if (s.step===2) {
+      detail = `分组提示词: <strong>${esc(s.group||'-')}</strong>`;
+      if (s.model) detail += ` &nbsp;|&nbsp; 使用模型: <code>${esc(s.model)}</code>`;
+      if (!s.ai_processed) detail += ' &nbsp;<span style="color:#856404;background:#fff3cd;padding:1px 5px;border-radius:3px;font-size:.75rem">无提示词，原文输出</span>';
+      if (s.output) {
+        const t = s.output.title||'', b = (s.output.body||'').substring(0,150);
+        boxHtml = `<div class="rl-box"><div class="rl-box-lbl">AI 输出</div>${t?'<div class="rl-fld"><span>标题</span><span>'+esc(t)+'</span></div>':''}${b?'<div class="rl-fld"><span>内容</span><span>'+esc(b)+(s.output.body&&s.output.body.length>150?'...':'')+'</span></div>':''}</div>`;
+      }
+    } else {
+      detail = src;
+    }
+    items += `<div class="rl-step"><div class="rl-dot">${num}</div><div class="rl-cnt"><div class="rl-ttl">Step ${num}：${esc(s.name||'')}</div><div class="rl-dtl">${detail}</div>${boxHtml}</div></div>`;
+  }
+  return `<details class="rl-details" style="margin-top:1rem;border-top:1px solid #eee;padding-top:.75rem"><summary style="cursor:pointer;font-size:.85rem;font-weight:500;color:#1a73e8;list-style:none;user-select:none">▶ 查看 AI 传递过程（${steps.length} 步）</summary><div style="margin-top:.75rem">${items}</div></details>`;
+}
+
 /* ---- Messages ---- */
 let _userKeyMap = {};
 async function _buildUserKeyMap() {
@@ -834,13 +882,20 @@ function showMsgDetail(msgId) {
     const modelTagsDetail = m.model_used ? m.model_used.split(', ').map(p=>`<span class="tag" style="background:#f0f0f0;color:#555;font-family:monospace;font-size:.78rem">${esc(p.trim())}</span>`).join('') : '';
     const readTag = m.is_read ? '<span class="tag" style="background:#d4edda;color:#155724;font-size:.75rem">已读</span>' : '<span class="tag" style="background:#ff4444;color:#fff;font-size:.75rem">未读</span>';
     const recipientDetail = _recipientTag(m.user_key);
+    // Build relay steps timeline
+    let relayHtml = '';
+    try {
+      const ctx = typeof m.processing_context==='string' ? JSON.parse(m.processing_context) : (m.processing_context||{});
+      const steps = ctx.relay_steps||[];
+      if (steps.length) relayHtml = _renderRelaySteps(steps);
+    } catch(e) {}
     openModal(`<div style="display:flex;gap:6px;margin-bottom:.75rem;flex-wrap:wrap;align-items:center">
         ${recipientDetail}<span class="tag">${esc(m.group_name||'-')}</span>
         <span class="tag" style="background:${m.ai_processed?'#d4edda':'#f8d7da'};color:${m.ai_processed?'#155724':'#721c24'}">${m.ai_processed?'AI 处理':'原文透传'}</span>
         ${modelTagsDetail}${readTag}<span style="color:#999;font-size:.82rem;margin-left:auto">${ts}</span></div>
       <h3 style="margin-bottom:.5rem">${esc(m.title||'(无标题)')}</h3>
       ${m.subtitle?'<p style="color:#666;margin-bottom:.5rem">'+esc(m.subtitle)+'</p>':''}
-      <div style="line-height:1.6;white-space:pre-wrap">${esc(m.body||'')}</div>${paramsHtml}${origHtml}
+      <div style="line-height:1.6;white-space:pre-wrap">${esc(m.body||'')}</div>${paramsHtml}${origHtml}${relayHtml}
       <div class="modal-actions">
         <button class="btn-secondary" onclick="closeModal()">关闭</button>
         <button class="btn-warning" onclick="closeModal();showEditMsg('${esc(_msgId)}')">编辑</button>

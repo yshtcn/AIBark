@@ -251,6 +251,25 @@ class MessageDB:
                 (now, msg_id),
             )
 
+    def update_processing_context(self, msg_id: str, extra: dict):
+        """Merge extra fields into the existing processing_context JSON."""
+        now = time.time()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT processing_context FROM messages WHERE id = ?", (msg_id,)
+            ).fetchone()
+            if not row:
+                return
+            try:
+                ctx = json.loads(row[0] or "{}")
+            except json.JSONDecodeError:
+                ctx = {}
+            ctx.update(extra)
+            conn.execute(
+                "UPDATE messages SET processing_context = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(ctx, ensure_ascii=False), now, msg_id),
+            )
+
     def recover_stuck_messages(self, timeout_seconds: float = 300):
         """Reset messages stuck in 'processing' for longer than timeout."""
         cutoff = time.time() - timeout_seconds

@@ -1,3 +1,4 @@
+import json
 import logging
 from typing import Optional
 
@@ -15,6 +16,99 @@ _db: Optional[MessageDB] = None
 def init_db(db: MessageDB):
     global _db
     _db = db
+
+
+_SOURCE_LABELS = {
+    "specified": "直接指定",
+    "mapped": "分组映射",
+    "keyword": "关键词匹配",
+    "ai": "AI 路由",
+    "ai_fallback": "AI 路由（降级）",
+    "skip_ai": "跳过 AI",
+    "pending_ai": "等待 AI",
+}
+
+
+def _render_relay_steps(steps: list) -> str:
+    """Render relay steps as an HTML timeline."""
+    if not steps:
+        return ""
+
+    items = ""
+    for s in steps:
+        step_num = s.get("step", "")
+        name = s.get("name", "")
+        source = s.get("source", "")
+        model = s.get("model") or ""
+        source_label = _SOURCE_LABELS.get(source, source)
+
+        # Step 1: routing
+        if step_num == 1:
+            handler_group = s.get("handler_group") or "-"
+            bark_group = s.get("bark_group") or "-"
+            inp = s.get("input", {})
+            inp_title = inp.get("title", "")
+            inp_body = inp.get("body", "")
+            specified = inp.get("specified_group")
+
+            detail = f"路由来源: <strong>{source_label}</strong>"
+            if specified:
+                detail += f" &nbsp;|&nbsp; 发送方指定: <code>{specified}</code>"
+            detail += f"<br>处理分组: <strong>{handler_group}</strong>"
+            if bark_group != handler_group:
+                detail += f" &nbsp;|&nbsp; Bark 分组: <code>{bark_group}</code>"
+            if model:
+                detail += f"<br>使用模型: <code>{model}</code>"
+
+            input_html = ""
+            if inp_title or inp_body:
+                inp_title_esc = inp_title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                inp_body_esc = inp_body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                input_html = f"""<div class="rl-box">
+                  <div class="rl-box-label">输入</div>
+                  {'<div class="rl-field"><span>标题</span><span>' + inp_title_esc + '</span></div>' if inp_title_esc else ''}
+                  {'<div class="rl-field"><span>内容</span><span>' + inp_body_esc[:200] + ('...' if len(inp_body_esc) > 200 else '') + '</span></div>' if inp_body_esc else ''}
+                </div>"""
+
+        # Step 2: handler
+        elif step_num == 2:
+            group = s.get("group") or "-"
+            ai_done = s.get("ai_processed", True)
+            out = s.get("output", {})
+            out_title = (out.get("title") or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            out_body = (out.get("body") or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+            detail = f"分组提示词: <strong>{group}</strong>"
+            if model:
+                detail += f" &nbsp;|&nbsp; 使用模型: <code>{model}</code>"
+            if not ai_done:
+                detail += ' &nbsp;<span style="color:#856404;background:#fff3cd;padding:1px 6px;border-radius:3px;font-size:.8rem">无提示词，原文输出</span>'
+
+            input_html = ""
+            if out_title or out_body:
+                input_html = f"""<div class="rl-box">
+                  <div class="rl-box-label">AI 输出</div>
+                  {'<div class="rl-field"><span>标题</span><span>' + out_title + '</span></div>' if out_title else ''}
+                  {'<div class="rl-field"><span>内容</span><span>' + out_body[:200] + ('...' if len(out_body) > 200 else '') + '</span></div>' if out_body else ''}
+                </div>"""
+
+        else:
+            detail = source_label
+            input_html = ""
+
+        items += f"""<div class="rl-step">
+          <div class="rl-dot">{step_num}</div>
+          <div class="rl-content">
+            <div class="rl-title">Step {step_num}：{name}</div>
+            <div class="rl-detail">{detail}</div>
+            {input_html}
+          </div>
+        </div>"""
+
+    return f"""<details class="relay-details">
+  <summary>查看 AI 传递过程（{len(steps)} 步）</summary>
+  <div class="relay-timeline">{items}</div>
+</details>"""
 
 
 @router.get("/message/{msg_id}")
@@ -48,6 +142,16 @@ async def view_message(request: Request, msg_id: str):
     original_body = html_mod.escape(msg.get("original_body", "")).replace("\n", "<br>")
     model_used = html_mod.escape(msg.get("model_used", "") or "")
 
+    # Parse relay steps from processing_context
+    relay_html = ""
+    try:
+        ctx = json.loads(msg.get("processing_context") or "{}")
+        steps = ctx.get("relay_steps", [])
+        if steps:
+            relay_html = _render_relay_steps(steps)
+    except Exception:
+        pass
+
     status_labels = {"pending": "待处理", "processing": "处理中", "completed": "", "failed": "处理失败"}
     status_colors = {
         "pending": "background:#fff3cd;color:#856404",
@@ -60,7 +164,6 @@ async def view_message(request: Request, msg_id: str):
         if status != "completed" else ""
     )
 
-    # Build model tags (router:xxx, handler:yyy)
     model_tags_html = ""
     if model_used:
         for part in model_used.split(", "):
@@ -76,8 +179,8 @@ async def view_message(request: Request, msg_id: str):
 <title>{title or 'AIBark Message'}</title>
 <style>
   body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-         max-width: 640px; margin: 2rem auto; padding: 0 1rem; color: #333; background: #f9f9f9; }}
-  .card {{ background: #fff; border-radius: 12px; padding: 1.5rem; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }}
+         max-width: 680px; margin: 2rem auto; padding: 0 1rem; color: #333; background: #f9f9f9; }}
+  .card {{ background: #fff; border-radius: 12px; padding: 1.5rem; box-shadow: 0 2px 8px rgba(0,0,0,0.08); margin-bottom: 1rem; }}
   .meta {{ color: #888; font-size: 0.85rem; margin-bottom: 1rem; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }}
   .tag {{ display: inline-block; background: #e8f0fe; color: #1a73e8; padding: 2px 8px;
           border-radius: 4px; font-size: 0.8rem; }}
@@ -88,6 +191,37 @@ async def view_message(request: Request, msg_id: str):
   .original {{ margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid #eee; color: #888; font-size: 0.9rem; }}
   .original h3 {{ font-size: 0.95rem; color: #666; margin-bottom: 0.5rem; }}
   .pending-notice {{ background: #fff3cd; border: 1px solid #ffc107; border-radius: 8px; padding: 12px; margin-bottom: 1rem; color: #856404; font-size: 0.9rem; }}
+
+  /* Relay timeline */
+  .relay-details {{ background: #fff; border-radius: 12px; padding: 0; box-shadow: 0 2px 8px rgba(0,0,0,0.08); overflow: hidden; }}
+  .relay-details summary {{
+    padding: 1rem 1.5rem; cursor: pointer; font-size: 0.9rem; font-weight: 500;
+    color: #1a73e8; list-style: none; display: flex; align-items: center; gap: 8px;
+    user-select: none;
+  }}
+  .relay-details summary::before {{ content: "▶"; font-size: .7rem; transition: transform .2s; }}
+  .relay-details[open] summary::before {{ transform: rotate(90deg); }}
+  .relay-details summary::-webkit-details-marker {{ display: none; }}
+  .relay-timeline {{ padding: 0 1.5rem 1.5rem; }}
+  .rl-step {{ display: flex; gap: 1rem; margin-bottom: 1.25rem; position: relative; }}
+  .rl-step:not(:last-child)::after {{
+    content: ""; position: absolute; left: 15px; top: 32px;
+    bottom: -1.25rem; width: 2px; background: #e8e8e8;
+  }}
+  .rl-dot {{
+    width: 32px; height: 32px; border-radius: 50%; background: #1a73e8; color: #fff;
+    display: flex; align-items: center; justify-content: center; font-size: .85rem;
+    font-weight: 600; flex-shrink: 0; z-index: 1;
+  }}
+  .rl-content {{ flex: 1; padding-top: 4px; }}
+  .rl-title {{ font-weight: 600; font-size: .9rem; color: #333; margin-bottom: 4px; }}
+  .rl-detail {{ font-size: .82rem; color: #555; line-height: 1.6; }}
+  .rl-detail code {{ background: #f0f4ff; padding: 1px 5px; border-radius: 3px; font-family: monospace; color: #1a73e8; }}
+  .rl-box {{ background: #f8f9fa; border-radius: 6px; padding: 8px 12px; margin-top: 8px; font-size: .82rem; }}
+  .rl-box-label {{ font-size: .75rem; color: #888; font-weight: 600; text-transform: uppercase; margin-bottom: 4px; }}
+  .rl-field {{ display: flex; gap: 8px; margin-top: 3px; }}
+  .rl-field > span:first-child {{ color: #888; min-width: 36px; flex-shrink: 0; }}
+  .rl-field > span:last-child {{ color: #333; word-break: break-word; }}
 </style>
 </head>
 <body>
@@ -105,6 +239,7 @@ async def view_message(request: Request, msg_id: str):
   <div class="body">{body}</div>
   {"<div class='original'><h3>原始消息</h3><p><strong>" + original_title + "</strong></p><p>" + original_body + "</p></div>" if msg.get("ai_processed") else ""}
 </div>
+{relay_html}
 </body>
 </html>"""
 
