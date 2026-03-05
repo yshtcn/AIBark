@@ -145,11 +145,28 @@ async def handle_message(
 
     ai_history = []
     if history:
+        # Build proper user→assistant pairs so the AI understands the transformation pattern.
+        # user: original message, assistant: processed output (what AI should produce).
         for h in history[-10:]:
-            ai_history.append({
-                "role": "user",
-                "content": f"[历史消息] 标题: {h.get('title', '')} 内容: {h.get('body', '')}",
-            })
+            orig_title = h.get("original_title") or h.get("title", "")
+            orig_body = h.get("original_body") or h.get("body", "")
+            proc_title = h.get("title", "")
+            proc_body = h.get("body", "")
+
+            user_content_parts = []
+            if orig_title:
+                user_content_parts.append(f"标题: {orig_title}")
+            if orig_body:
+                user_content_parts.append(f"内容: {orig_body}")
+            user_content = "\n".join(user_content_parts) if user_content_parts else "(空消息)"
+
+            ai_content = json.dumps(
+                {"title": proc_title, "body": proc_body},
+                ensure_ascii=False,
+            )
+
+            ai_history.append({"role": "user", "content": user_content})
+            ai_history.append({"role": "assistant", "content": ai_content})
 
     try:
         content, model_nickname = await call_ai_model(

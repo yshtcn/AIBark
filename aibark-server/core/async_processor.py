@@ -18,7 +18,7 @@ from models.db import (
 from core.ai_router import route_message, route_message_ai
 from core.ai_handler import handle_message
 from core.bark_client import forward_to_bark, forward_to_bark_multi
-from core.config_manager import get_admin, get_users
+from core.config_manager import get_admin, get_users, get_prompts
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +94,6 @@ class AsyncProcessor:
             raw_body = msg.get("original_body", "")
             sender_params = context.get("sender_params", {})
             skip_ai = context.get("skip_ai", False)
-            use_history = context.get("use_history", False)
             specified_group = context.get("specified_group")
             user_data = context.get("user_data", {})
             user_key = msg.get("user_key", "")
@@ -121,7 +120,7 @@ class AsyncProcessor:
                 push_params, group, ai_processed, model_used, relay_steps = await self._do_ai(
                     raw_title, raw_subtitle, raw_body,
                     sender_params, specified_group,
-                    user_data, user_key, use_history,
+                    user_data, user_key,
                 )
 
             bark_params_str = json.dumps(
@@ -186,7 +185,6 @@ class AsyncProcessor:
         specified_group: Optional[str],
         user_data: dict,
         user_key: str,
-        use_history: bool,
     ) -> tuple[dict, str, bool, str, list]:
         """
         Run AI relay pipeline: routing → handling.
@@ -210,6 +208,11 @@ class AsyncProcessor:
         handler_group = route_result["handler_group"]
         bark_group = route_result["bark_group"]
         router_model = route_result.get("model_used", "")
+
+        # Read use_history from group config (not from push request params)
+        prompts_config = get_prompts(self.config_dir)
+        group_config = prompts_config.get("groups", {}).get(handler_group, {})
+        use_history: bool = bool(group_config.get("use_history", False))
 
         route_debug = route_result.pop("_debug", {})
         relay_steps.append({

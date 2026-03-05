@@ -526,7 +526,7 @@ async function loadPrompts() {
     h += `<div class="group-card">
       <h4><span>${esc(gn)}</span><span class="actions"><button class="btn-sm" onclick="showEditGroup('${esc(gn)}')">编辑</button><button class="btn-sm danger" onclick="deleteGroup('${esc(gn)}')">删除</button></span></h4>
       <div class="desc">${esc(gc.description||'')}</div>
-      <div class="meta">模型组: <strong>${esc(gc.handler_model_group||'默认')}</strong> | 关键词: ${kws||'-'} | 默认参数: ${dp}</div>
+      <div class="meta">模型组: <strong>${esc(gc.handler_model_group||'默认')}</strong> | 关键词: ${kws||'-'} | 默认参数: ${dp} | 历史上下文: <strong>${gc.use_history?'开启':'关闭'}</strong></div>
       <div class="meta" style="margin-top:4px">处理提示词: <em>${esc((gc.handler_prompt||'').substring(0,80))}${(gc.handler_prompt||'').length>80?'...':''}</em></div>
     </div>`;
   }
@@ -548,8 +548,9 @@ function showAddPromptGroup() {
     <div class="form-row"><label>分组名称（英文）</label><input type="text" id="pg-name" placeholder="例如：finance"></div>
     <div class="form-row"><label>描述</label><input type="text" id="pg-desc" placeholder="这个分组处理什么类型的消息"></div>
     <div class="form-row"><label>关键词（逗号分隔）</label><input type="text" id="pg-kw" placeholder="stock,finance,股票"></div>
-    <div class="form-row"><label>使用的模型组</label><input type="text" id="pg-model" placeholder="default_group"></div>
-    <div class="form-row"><label>AI 处理提示词</label><textarea id="pg-prompt" rows="5" placeholder="你是一个消息处理器...返回 JSON 格式：{&quot;title&quot;: &quot;...&quot;, &quot;body&quot;: &quot;...&quot;}"></textarea></div>
+    <div class="form-row"><label>使用的模型组</label><input type="text" id="pg-model" placeholder="default_group"><div class="hint">填 <code>direct</code> 则跳过 Handler AI，原文直发</div></div>
+    <div class="form-row"><label>开启历史上下文</label><label style="display:flex;align-items:center;gap:6px;font-weight:normal"><input type="checkbox" id="pg-history"> 将同分组近期消息作为历史对话传给 AI</label></div>
+    <div class="form-row"><label>AI 处理提示词</label><textarea id="pg-prompt" rows="5" placeholder="你是一个消息处理器…描述你的角色和规则即可，无需写 JSON 格式说明"></textarea></div>
     <div class="form-row"><label>默认推送参数</label><textarea id="pg-params" rows="2" placeholder='{"level": "active", "sound": "glass"}'></textarea><div class="hint">JSON 格式。当消息和 AI 都未指定时使用的 Bark 参数</div></div>
     <div class="modal-actions"><button class="btn-secondary" onclick="closeModal()">取消</button><button class="btn-primary" onclick="doAddGroup()">添加</button></div>`);
 }
@@ -563,6 +564,7 @@ async function doAddGroup() {
     description: document.getElementById('pg-desc').value.trim(),
     keywords: document.getElementById('pg-kw').value.split(',').map(s=>s.trim()).filter(Boolean),
     handler_model_group: document.getElementById('pg-model').value.trim(),
+    use_history: document.getElementById('pg-history').checked,
     handler_prompt: document.getElementById('pg-prompt').value.trim(),
     default_params: dp,
   };
@@ -575,7 +577,8 @@ function showEditGroup(gn) {
   openModal(`<h3>编辑分组: ${esc(gn)}</h3>
     <div class="form-row"><label>描述</label><input type="text" id="eg-desc" value="${esc(gc.description||'')}"></div>
     <div class="form-row"><label>关键词（逗号分隔）</label><input type="text" id="eg-kw" value="${esc((gc.keywords||[]).join(', '))}"></div>
-    <div class="form-row"><label>使用的模型组</label><input type="text" id="eg-model" value="${esc(gc.handler_model_group||'')}"></div>
+    <div class="form-row"><label>使用的模型组</label><input type="text" id="eg-model" value="${esc(gc.handler_model_group||'')}"><div class="hint">填 <code>direct</code> 则跳过 Handler AI，原文直发</div></div>
+    <div class="form-row"><label>开启历史上下文</label><label style="display:flex;align-items:center;gap:6px;font-weight:normal"><input type="checkbox" id="eg-history" ${gc.use_history?'checked':''}> 将同分组近期消息作为历史对话传给 AI</label></div>
     <div class="form-row"><label>AI 处理提示词</label><textarea id="eg-prompt" rows="6">${esc(gc.handler_prompt||'')}</textarea></div>
     <div class="form-row"><label>默认推送参数</label><textarea id="eg-params" rows="2">${esc(JSON.stringify(gc.default_params||{},null,2))}</textarea><div class="hint">JSON 格式。level / sound / call / badge / icon / isArchive 等</div></div>
     <div class="modal-actions"><button class="btn-secondary" onclick="closeModal()">取消</button><button class="btn-primary" onclick="doEditGroup('${esc(gn)}')">保存</button></div>`);
@@ -587,6 +590,7 @@ async function doEditGroup(gn) {
     description: document.getElementById('eg-desc').value.trim(),
     keywords: document.getElementById('eg-kw').value.split(',').map(s=>s.trim()).filter(Boolean),
     handler_model_group: document.getElementById('eg-model').value.trim(),
+    use_history: document.getElementById('eg-history').checked,
     handler_prompt: document.getElementById('eg-prompt').value.trim(),
     default_params: dp,
   };
