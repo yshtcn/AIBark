@@ -242,6 +242,17 @@ class MessageDB:
             cursor = conn.execute("DELETE FROM messages WHERE id = ?", (msg_id,))
             return cursor.rowcount > 0
 
+    def delete_messages_batch(self, msg_ids: list) -> int:
+        """Delete multiple messages by ID list. Returns count of deleted rows."""
+        if not msg_ids:
+            return 0
+        placeholders = ",".join("?" * len(msg_ids))
+        with self._connect() as conn:
+            cursor = conn.execute(
+                f"DELETE FROM messages WHERE id IN ({placeholders})", msg_ids
+            )
+            return cursor.rowcount
+
     def mark_as_read(self, msg_id: str):
         """Mark a message as read (e.g. when the detail page is opened)."""
         now = time.time()

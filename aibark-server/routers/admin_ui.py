@@ -262,9 +262,11 @@ tr:hover td{background:#fafbff}
       <div class="panel" id="panel-messages">
         <h2>消息记录</h2>
         <div class="toolbar">
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-size:.85rem;color:#555;user-select:none"><input type="checkbox" id="msgSelectAll" onchange="toggleSelectAll(this)" style="width:15px;height:15px"> 全选</label>
           <select id="msgUserFilter" style="padding:6px 10px;border:1px solid #ddd;border-radius:6px"><option value="">全部用户</option></select>
           <input type="number" id="msgLimit" value="50" min="1" max="500" style="width:80px;padding:6px 10px;border:1px solid #ddd;border-radius:6px">
           <button class="btn-sm" onclick="loadMessages()">查询</button>
+          <button id="batchDeleteBtn" class="btn-sm danger" style="display:none" onclick="batchDeleteSelected()">删除已选（<span id="batchCount">0</span>）</button>
         </div>
         <div class="card" id="messagesDisplay"><p style="color:#888">点击查询加载消息</p></div>
       </div>
@@ -863,6 +865,11 @@ async function loadMessages() {
   const r = await api(url);
   const msgs = r.data||[];
   const el = document.getElementById('messagesDisplay');
+  // Reset batch selection state
+  const saEl = document.getElementById('msgSelectAll');
+  if (saEl) { saEl.checked = false; saEl.indeterminate = false; }
+  document.getElementById('batchDeleteBtn').style.display = 'none';
+  document.getElementById('batchCount').textContent = '0';
   if (!msgs.length) { el.innerHTML='<p style="color:#888">暂无消息</p>'; return; }
   let h='';
   for (const m of msgs) {
@@ -872,13 +879,19 @@ async function loadMessages() {
     const ts = m.created_at ? new Date(m.created_at*1000).toLocaleString('zh-CN') : '';
     const modelTags = m.model_used ? m.model_used.split(', ').map(p=>`<span class="tag" style="background:#f0f0f0;color:#555;font-family:monospace;font-size:.72rem">${esc(p.trim())}</span>`).join('') : '';
     const recipientTag = _recipientTag(m.user_key);
-    h+=`<div class="msg-item" onclick="showMsgDetail('${esc(m.id)}')">
-      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${unreadTag}${aiTag}${statusTag}${recipientTag}<span class="tag">${esc(m.group_name||'-')}</span>${modelTags}<span class="msg-title" style="flex:1">${esc(m.title||m.original_title||'(无标题)')}</span><span style="color:#999;font-size:.78rem">${ts}</span></div>
-      <div class="msg-body" style="margin-top:4px">${esc((m.body||m.original_body||'').substring(0,120))}${(m.body||m.original_body||'').length>120?'...':''}</div>
-      <div style="margin-top:6px;display:flex;gap:4px;justify-content:flex-end" onclick="event.stopPropagation()">
-        <button class="btn-sm" onclick="resendMsg('${esc(m.id)}')" title="重新处理并推送">重发</button>
-        <button class="btn-sm" onclick="showEditMsg('${esc(m.id)}')" title="编辑后重新处理">编辑</button>
-        <button class="btn-sm danger" onclick="deleteMsgRecord('${esc(m.id)}')" title="删除记录">删除</button>
+    const mid = esc(m.id);
+    h+=`<div class="msg-item" data-id="${mid}" onclick="showMsgDetail('${mid}')">
+      <div style="display:flex;align-items:flex-start;gap:8px">
+        <div onclick="event.stopPropagation()" style="padding-top:3px;flex-shrink:0"><input type="checkbox" class="msg-check" value="${mid}" onchange="onMsgCheckChange()" style="width:15px;height:15px;cursor:pointer"></div>
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${unreadTag}${aiTag}${statusTag}${recipientTag}<span class="tag">${esc(m.group_name||'-')}</span>${modelTags}<span class="msg-title" style="flex:1">${esc(m.title||m.original_title||'(无标题)')}</span><span style="color:#999;font-size:.78rem">${ts}</span></div>
+          <div class="msg-body" style="margin-top:4px">${esc((m.body||m.original_body||'').substring(0,120))}${(m.body||m.original_body||'').length>120?'...':''}</div>
+          <div style="margin-top:6px;display:flex;gap:4px;justify-content:flex-end" onclick="event.stopPropagation()">
+            <button class="btn-sm" onclick="resendMsg('${mid}')" title="重新处理并推送">重发</button>
+            <button class="btn-sm" onclick="showEditMsg('${mid}')" title="编辑后重新处理">编辑</button>
+            <button class="btn-sm danger" onclick="deleteMsgRecord('${mid}')" title="删除记录">删除</button>
+          </div>
+        </div>
       </div></div>`;
   }
   el.innerHTML=h;
@@ -893,6 +906,38 @@ async function deleteMsgRecord(msgId) {
   if (!confirm('确定删除此消息记录？此操作不可恢复。')) return;
   await fetch(API+'/queue/'+msgId,{method:'DELETE',headers:{'Authorization':'Bearer '+TOKEN}});
   toast('已删除'); loadMessages();
+}
+function toggleSelectAll(cb) {
+  document.querySelectorAll('.msg-check').forEach(c => { c.checked = cb.checked; });
+  _updateBatchBar();
+}
+function onMsgCheckChange() {
+  const all = document.querySelectorAll('.msg-check');
+  const checked = document.querySelectorAll('.msg-check:checked');
+  const sa = document.getElementById('msgSelectAll');
+  if (sa) {
+    sa.checked = checked.length === all.length && all.length > 0;
+    sa.indeterminate = checked.length > 0 && checked.length < all.length;
+  }
+  _updateBatchBar();
+}
+function _updateBatchBar() {
+  const n = document.querySelectorAll('.msg-check:checked').length;
+  document.getElementById('batchCount').textContent = n;
+  document.getElementById('batchDeleteBtn').style.display = n > 0 ? '' : 'none';
+}
+async function batchDeleteSelected() {
+  const ids = [...document.querySelectorAll('.msg-check:checked')].map(c => c.value);
+  if (!ids.length) return;
+  if (!confirm(`确定删除选中的 ${ids.length} 条消息记录？此操作不可恢复。`)) return;
+  const r = await fetch(API+'/queue/batch', {
+    method: 'DELETE',
+    headers: {'Authorization': 'Bearer '+TOKEN, 'Content-Type': 'application/json'},
+    body: JSON.stringify({ids}),
+  });
+  const d = await r.json();
+  toast(d.message || `已删除 ${ids.length} 条`);
+  loadMessages();
 }
 function showEditMsg(msgId) {
   fetch('/message/'+msgId,{headers:{'Accept':'application/json'}}).then(r=>r.json()).then(data=>{

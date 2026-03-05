@@ -278,6 +278,24 @@ async def retry_all_failed(auth=Depends(_require_auth)):
     return JSONResponse({"code": 200, "message": f"{count} 条消息已加入重试队列"})
 
 
+@router.delete("/queue/batch")
+async def delete_queue_messages_batch(request: Request, auth=Depends(_require_auth)):
+    """Batch delete multiple messages by ID list."""
+    if isinstance(auth, JSONResponse):
+        return auth
+    if not _db:
+        return JSONResponse({"code": 500, "message": "DB not initialized"}, status_code=500)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"code": 400, "message": "Invalid JSON"}, status_code=400)
+    ids = body.get("ids", [])
+    if not isinstance(ids, list) or not ids:
+        return JSONResponse({"code": 400, "message": "ids 字段不能为空"}, status_code=400)
+    deleted = _db.delete_messages_batch(ids)
+    return JSONResponse({"code": 200, "message": f"已删除 {deleted} 条记录", "data": {"deleted": deleted}})
+
+
 @router.delete("/queue/{msg_id}")
 async def delete_queue_message(msg_id: str, auth=Depends(_require_auth)):
     if isinstance(auth, JSONResponse):
