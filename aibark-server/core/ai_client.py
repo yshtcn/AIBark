@@ -58,8 +58,25 @@ async def call_ai_model(
             group_name=model_group,
         )
 
-    # No group specified — use first available model
-    model_info = _select_model(model_group, config_dir)
+    # model_group is set but not found in model_Group config
+    if model_group:
+        logger.warning(
+            "Model group '%s' not found in model_Group config (available: %s). "
+            "Will try all configured models as fallback.",
+            model_group, list(model_groups.keys()),
+        )
+        all_model_names = list(all_models.keys())
+        if all_model_names:
+            return await _call_with_fallback(
+                all_model_names, all_models, system_prompt, user_message, history, json_mode,
+                group_name=f"(fallback:{model_group})",
+            )
+
+    # No group specified and no models found — last resort: first available model
+    if not all_models:
+        raise ValueError("No models configured")
+    first_name = next(iter(all_models))
+    model_info = {**all_models[first_name], "nickname": first_name}
     return await _call_single_model(model_info, system_prompt, user_message, history, json_mode)
 
 
@@ -167,10 +184,12 @@ async def _call_single_model(
         "Authorization": f"Bearer {api_key}",
     }
 
+    logger.debug("Sending request to '%s' with timeout=%.0fs", nickname, timeout)
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(url, json=payload, headers=headers)
         resp.raise_for_status()
         data = resp.json()
 
     content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+    logger.info("Model '%s' responded OK", nickname)
     return content, nickname
