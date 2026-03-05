@@ -144,11 +144,14 @@ async def _handle_push(key: str, params: dict[str, Any]) -> JSONResponse:
 
             if msg_id:
                 push_params["url"] = _build_message_url(msg_id)
+                push_params["id"] = msg_id
 
         push_params.pop("device_key", None)
         push_params.pop("device_keys", None)
 
         result = await forward_to_bark_multi(server_targets, push_params)
+        if _db and msg_id and any(r.get("success") for r in result):
+            _db.update_bark_message_id(msg_id, msg_id)
         if _hub:
             for target_uk in target_user_keys:
                 _hub.notify(target_uk)

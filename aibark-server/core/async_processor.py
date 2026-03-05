@@ -329,6 +329,10 @@ class AsyncProcessor:
             )
             return
 
+        is_new_push = "id" not in push_params
+        if is_new_push:
+            push_params["id"] = msg_id
+
         try:
             total_keys = sum(len(keys) for keys in server_targets.values())
             results = await forward_to_bark_multi(server_targets, push_params)
@@ -344,14 +348,8 @@ class AsyncProcessor:
                 self.db.update_message_status(msg_id, push_status=PUSH_SENT)
                 logger.info("Pushed message %s to %d devices across %d servers",
                             msg_id, total_keys, len(server_targets))
-            bark_id = None
-            if "id" not in push_params:
-                for r in results:
-                    if r.get("success") and r.get("bark_message_id"):
-                        bark_id = r.get("bark_message_id")
-                        break
-                if bark_id:
-                    self.db.update_bark_message_id(msg_id, bark_id)
+            if is_new_push and any(r.get("success") for r in results):
+                self.db.update_bark_message_id(msg_id, msg_id)
         except Exception as e:
             logger.exception("Push failed for %s: %s", msg_id, e)
             self.db.update_message_status(
