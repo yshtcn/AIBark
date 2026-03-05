@@ -220,7 +220,7 @@ class SyncController(QObject):
 
     def _on_sync_finished_with_msgs(self, msgs: list):
         """Called via signal when sync completes with message data."""
-        if msgs:
+        if msgs and not self._window.is_muted():
             completed = [m for m in msgs if m.get("status", "completed") == "completed"]
             if completed:
                 groups = sorted({m.get("group_name", "") for m in completed if m.get("group_name")})
@@ -229,8 +229,12 @@ class SyncController(QObject):
                     summary = f"收到 {count} 条新消息（{'、'.join(groups[:3])}{'...' if len(groups) > 3 else ''}）"
                 else:
                     summary = f"收到 {count} 条新消息"
-                self._tray.show_notification("AIBark", summary)
-                QApplication.alert(self._window, 0)
+
+                window_hidden_to_tray = not self._window.isVisible()
+                if window_hidden_to_tray:
+                    self._tray.show_notification("AIBark", summary)
+                else:
+                    QApplication.alert(self._window, 0)
 
     @Slot(str)
     def _on_sync_error(self, err):
@@ -338,12 +342,16 @@ def run_gui():
     controller = SyncController(sync_service, cache, window, tray)
 
     def toggle_window():
-        if window.isVisible() and window.isActiveWindow():
+        if window.isVisible():
             window.hide()
         else:
             window.show()
-            window.raise_()
             window.activateWindow()
+
+    def show_window():
+        window.show()
+        window.raise_()
+        window.activateWindow()
 
     # ── Long-poll background thread ──
     poll_thread = QThread()
@@ -361,6 +369,7 @@ def run_gui():
         app.quit()
 
     tray.signals.toggle_window.connect(toggle_window)
+    tray.signals.notification_clicked.connect(show_window)
     tray.signals.sync_requested.connect(controller.do_sync)
     tray.signals.full_sync_requested.connect(controller.do_full_sync)
     tray.signals.quit_requested.connect(quit_app)

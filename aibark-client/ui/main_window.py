@@ -82,6 +82,23 @@ QPushButton#syncBtn:hover {
 QPushButton#syncBtn:pressed {
     background: #5e52c0;
 }
+QPushButton#muteBtn {
+    background: transparent;
+    color: #8888a8;
+    border: 1px solid #3a3a55;
+    border-radius: 4px;
+    padding: 2px 8px;
+    font-size: 14px;
+}
+QPushButton#muteBtn:hover {
+    background: #2a2a3d;
+    color: #d0d0e0;
+}
+QPushButton#muteBtn[muted="true"] {
+    color: #e87070;
+    border-color: #5a3040;
+    background: #2a1a20;
+}
 QMenu {
     background-color: #2a2a3d;
     color: #d0d0e0;
@@ -209,11 +226,15 @@ class MainWindow(QMainWindow):
         super().__init__(parent)
         self.cache = cache
         self.server_url = server_url.rstrip("/")
+        self._muted = False
         self.setWindowTitle("AIBark")
         self.setMinimumSize(480, 640)
         self.resize(520, 720)
         self.setStyleSheet(DARK_STYLESHEET)
         self._init_ui()
+
+    def is_muted(self) -> bool:
+        return self._muted
 
     def _init_ui(self):
         central = QWidget()
@@ -245,6 +266,14 @@ class MainWindow(QMainWindow):
 
         self.last_sync_label = QLabel("尚未同步")
         self.status_bar.addWidget(self.last_sync_label)
+
+        self.mute_btn = QPushButton("🔔")
+        self.mute_btn.setObjectName("muteBtn")
+        self.mute_btn.setFixedWidth(34)
+        self.mute_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mute_btn.setToolTip("提醒已开启，点击静音")
+        self.mute_btn.clicked.connect(self._toggle_mute)
+        self.status_bar.addPermanentWidget(self.mute_btn)
 
         self.read_all_btn = QPushButton("全部已读")
         self.read_all_btn.setObjectName("syncBtn")
@@ -400,6 +429,19 @@ class MainWindow(QMainWindow):
             self.pending_label.setText(f"{pending} 条待处理")
         else:
             self.pending_label.setText("")
+
+    def _toggle_mute(self):
+        self._muted = not self._muted
+        if self._muted:
+            self.mute_btn.setText("🔕")
+            self.mute_btn.setProperty("muted", "true")
+            self.mute_btn.setToolTip("已静音，点击开启提醒")
+        else:
+            self.mute_btn.setText("🔔")
+            self.mute_btn.setProperty("muted", "false")
+            self.mute_btn.setToolTip("提醒已开启，点击静音")
+        self.mute_btn.style().unpolish(self.mute_btn)
+        self.mute_btn.style().polish(self.mute_btn)
 
     def closeEvent(self, event):
         event.ignore()
