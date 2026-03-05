@@ -149,6 +149,7 @@ tr:hover td{background:#fafbff}
       <div class="nav-item" data-panel="models">AI 模型</div>
       <div class="nav-item" data-panel="queue">处理队列</div>
       <div class="nav-item" data-panel="messages">消息记录</div>
+      <div class="nav-item" data-panel="compose">发送消息</div>
       <div class="nav-item" data-panel="settings">系统设置</div>
     </div>
     <div class="content">
@@ -268,6 +269,46 @@ tr:hover td{background:#fafbff}
         <div class="card" id="messagesDisplay"><p style="color:#888">点击查询加载消息</p></div>
       </div>
 
+      <div class="panel" id="panel-compose">
+        <h2>发送消息</h2>
+        <div class="card">
+          <h3>收件人</h3>
+          <div class="form-row">
+            <label>收件人类型</label>
+            <select id="cmp-type" onchange="onComposeTypeChange()">
+              <option value="user">用户</option>
+              <option value="group">用户组</option>
+              <option value="device">设备 Key（直接推送，不经过 AI）</option>
+            </select>
+          </div>
+          <div class="form-row" id="cmp-select-row">
+            <label id="cmp-select-label">选择用户</label>
+            <select id="cmp-recipient-select"><option value="">-- 加载中 --</option></select>
+          </div>
+          <div class="form-row" id="cmp-device-row" style="display:none">
+            <label>设备 Key</label>
+            <input type="text" id="cmp-device-key" placeholder="Bark 设备 Key">
+          </div>
+        </div>
+        <div class="card">
+          <h3>消息内容</h3>
+          <div class="form-row"><label>标题（可选）</label><input type="text" id="cmp-title" placeholder="留空则无标题"></div>
+          <div class="form-row"><label>正文</label><textarea id="cmp-body" rows="5" placeholder="消息内容…"></textarea></div>
+          <div class="form-row"><label>分组（可选）</label><input type="text" id="cmp-group" placeholder="留空则自动路由"></div>
+          <div class="form-row">
+            <label>AI 处理</label>
+            <select id="cmp-ai">
+              <option value="1">开启（AI 处理后推送）</option>
+              <option value="0">关闭（原文直接推送）</option>
+            </select>
+          </div>
+          <div style="margin-top:1rem;display:flex;gap:8px;align-items:center">
+            <button class="btn-primary" onclick="doCompose()">发送</button>
+            <span id="cmp-result" style="font-size:.85rem;color:#27ae60"></span>
+          </div>
+        </div>
+      </div>
+
       <div class="panel" id="panel-settings">
         <h2>系统设置</h2>
         <div class="card"><h3>服务端配置</h3>
@@ -343,7 +384,7 @@ document.querySelectorAll('.nav-item').forEach(item => {
     document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
     item.classList.add('active');
     document.getElementById('panel-'+item.dataset.panel).classList.add('active');
-    ({overview:loadOverview,users:loadUsers,groups:loadGroups,prompts:loadPrompts,models:loadModels,queue:loadQueue,messages:loadMessages,settings:loadSettings})[item.dataset.panel]?.();
+    ({overview:loadOverview,users:loadUsers,groups:loadGroups,prompts:loadPrompts,models:loadModels,queue:loadQueue,messages:loadMessages,compose:loadCompose,settings:loadSettings})[item.dataset.panel]?.();
   });
 });
 
@@ -733,6 +774,17 @@ async function retryAllFailed() {
 
 /* ---- Relay steps renderer ---- */
 const _RL_SOURCE = {specified:'直接指定',mapped:'分组映射',keyword:'关键词匹配',ai:'AI 路由',ai_fallback:'AI 路由（降级）',skip_ai:'跳过 AI',pending_ai:'等待 AI'};
+function _renderDebugSection(dbg) {
+  if (!dbg) return '';
+  if (dbg.note && Object.keys(dbg).length===1) return `<div class="rl-box" style="margin-top:6px"><div class="rl-box-lbl">说明</div><div class="rl-fld"><span style="white-space:pre-wrap">${esc(dbg.note)}</span></div></div>`;
+  let p = '';
+  const codeStyle = 'background:#1e1e1e;color:#d4d4d4;border-radius:5px;padding:8px;font-size:.75rem;font-family:Consolas,monospace;white-space:pre-wrap;word-break:break-all;max-height:240px;overflow-y:auto;margin-top:4px;display:block';
+  if (dbg.system_prompt) p += `<details style="margin-top:4px"><summary style="font-size:.78rem;color:#1a73e8;cursor:pointer;list-style:none;user-select:none">▶ 系统提示词</summary><code style="${codeStyle}">${esc(dbg.system_prompt)}</code></details>`;
+  if (dbg.user_message) p += `<details style="margin-top:4px"><summary style="font-size:.78rem;color:#1a73e8;cursor:pointer;list-style:none;user-select:none">▶ 发给 AI 的消息</summary><code style="${codeStyle}">${esc(dbg.user_message)}</code></details>`;
+  if (dbg.raw_response) p += `<details style="margin-top:4px"><summary style="font-size:.78rem;color:#1a73e8;cursor:pointer;list-style:none;user-select:none">▶ AI 原始回复</summary><code style="${codeStyle}">${esc(dbg.raw_response)}</code></details>`;
+  if (dbg.error) p += `<div style="color:#dc3545;font-size:.8rem;margin-top:4px">错误: ${esc(dbg.error)}</div>`;
+  return p ? `<div style="margin-top:6px">${p}</div>` : '';
+}
 function _renderRelaySteps(steps) {
   if (!steps||!steps.length) return '';
   let items = '';
@@ -750,6 +802,7 @@ function _renderRelaySteps(steps) {
         const t = s.input.title||'', b = (s.input.body||'').substring(0,150);
         boxHtml = `<div class="rl-box"><div class="rl-box-lbl">输入</div>${t?'<div class="rl-fld"><span>标题</span><span>'+esc(t)+'</span></div>':''}${b?'<div class="rl-fld"><span>内容</span><span>'+esc(b)+(s.input.body&&s.input.body.length>150?'...':'')+'</span></div>':''}</div>`;
       }
+      boxHtml += _renderDebugSection(s.debug);
     } else if (s.step===2) {
       detail = `分组提示词: <strong>${esc(s.group||'-')}</strong>`;
       if (s.model) detail += ` &nbsp;|&nbsp; 使用模型: <code>${esc(s.model)}</code>`;
@@ -758,8 +811,10 @@ function _renderRelaySteps(steps) {
         const t = s.output.title||'', b = (s.output.body||'').substring(0,150);
         boxHtml = `<div class="rl-box"><div class="rl-box-lbl">AI 输出</div>${t?'<div class="rl-fld"><span>标题</span><span>'+esc(t)+'</span></div>':''}${b?'<div class="rl-fld"><span>内容</span><span>'+esc(b)+(s.output.body&&s.output.body.length>150?'...':'')+'</span></div>':''}</div>`;
       }
+      boxHtml += _renderDebugSection(s.debug);
     } else {
       detail = src;
+      boxHtml = _renderDebugSection(s.debug);
     }
     items += `<div class="rl-step"><div class="rl-dot">${num}</div><div class="rl-cnt"><div class="rl-ttl">Step ${num}：${esc(s.name||'')}</div><div class="rl-dtl">${detail}</div>${boxHtml}</div></div>`;
   }
@@ -902,6 +957,78 @@ function showMsgDetail(msgId) {
         <button class="btn-primary" onclick="closeModal();resendMsg('${esc(_msgId)}')">重发</button>
       </div>`);
   }).catch(e=>toast('加载失败',true));
+}
+
+/* ---- Compose ---- */
+let _composeUsersCache = {}, _composeGroupsCache = {};
+async function loadCompose() {
+  const [ur, gr] = await Promise.all([api('/users'), api('/groups')]);
+  _composeUsersCache = ur.data||{};
+  _composeGroupsCache = gr.data||{};
+  onComposeTypeChange();
+}
+function onComposeTypeChange() {
+  const type = document.getElementById('cmp-type').value;
+  const selectRow = document.getElementById('cmp-select-row');
+  const deviceRow = document.getElementById('cmp-device-row');
+  const sel = document.getElementById('cmp-recipient-select');
+  const lbl = document.getElementById('cmp-select-label');
+  if (type === 'device') { selectRow.style.display='none'; deviceRow.style.display=''; return; }
+  selectRow.style.display=''; deviceRow.style.display='none';
+  if (type === 'user') {
+    lbl.textContent = '选择用户';
+    let h = '<option value="">-- 请选择 --</option>';
+    for (const [uid, u] of Object.entries(_composeUsersCache)) {
+      const label = u.nickname ? `${u.nickname} (${uid})` : uid;
+      h += `<option value="${esc(u.aibark_key||'')}">${esc(label)}</option>`;
+    }
+    sel.innerHTML = h;
+  } else {
+    lbl.textContent = '选择用户组';
+    let h = '<option value="">-- 请选择 --</option>';
+    for (const [gname, g] of Object.entries(_composeGroupsCache)) {
+      h += `<option value="${esc(g.aibark_group_key||g.aibark_key||'')}">${esc(gname)}</option>`;
+    }
+    sel.innerHTML = h;
+  }
+}
+async function doCompose() {
+  const type = document.getElementById('cmp-type').value;
+  let recipientKey = '';
+  if (type === 'device') {
+    recipientKey = document.getElementById('cmp-device-key').value.trim();
+  } else {
+    recipientKey = document.getElementById('cmp-recipient-select').value;
+  }
+  if (!recipientKey) { toast('请选择收件人', true); return; }
+  const title = document.getElementById('cmp-title').value.trim();
+  const body = document.getElementById('cmp-body').value.trim();
+  if (!body && !title) { toast('消息内容不能为空', true); return; }
+  const group = document.getElementById('cmp-group').value.trim();
+  const useAi = document.getElementById('cmp-ai').value === '1';
+  const resultEl = document.getElementById('cmp-result');
+  resultEl.textContent = '发送中…';
+  resultEl.style.color = '#888';
+  try {
+    const r = await fetch(API+'/send', {
+      method: 'POST',
+      headers: {'Authorization': 'Bearer '+TOKEN, 'Content-Type': 'application/json'},
+      body: JSON.stringify({recipient_key: recipientKey, title, body, group: group||undefined, ai: useAi}),
+    });
+    const d = await r.json();
+    if (d.code === 200) {
+      resultEl.textContent = `✓ 已发送 (ID: ${d.data?.id||''})`;
+      resultEl.style.color = '#27ae60';
+      document.getElementById('cmp-body').value = '';
+      document.getElementById('cmp-title').value = '';
+    } else {
+      resultEl.textContent = `✗ ${d.message||'发送失败'}`;
+      resultEl.style.color = '#dc3545';
+    }
+  } catch(e) {
+    resultEl.textContent = '✗ 网络错误';
+    resultEl.style.color = '#dc3545';
+  }
 }
 
 /* ---- Settings ---- */

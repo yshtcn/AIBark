@@ -306,6 +306,89 @@ async def skip_ai_push_raw(msg_id: str, auth=Depends(_require_auth)):
     return JSONResponse({"code": 200, "message": "已跳过 AI，原文推送完成"})
 
 
+@router.post("/send")
+async def admin_send_message(request: Request, auth=Depends(_require_auth)):
+    """Send a message from admin to a user/group (by aibark key)."""
+    if isinstance(auth, JSONResponse):
+        return auth
+    if not _db or not _processor:
+        return JSONResponse({"code": 500, "message": "Service not ready"}, status_code=500)
+
+    try:
+        data = await request.json()
+    except Exception:
+        return JSONResponse({"code": 400, "message": "Invalid JSON"}, status_code=400)
+
+    recipient_key = (data.get("recipient_key") or "").strip()
+    title = (data.get("title") or "").strip()
+    body = (data.get("body") or "").strip()
+    group = (data.get("group") or "").strip()
+    use_ai = data.get("ai", True)
+
+    if not recipient_key:
+        return JSONResponse({"code": 400, "message": "收件人 key 不能为空"}, status_code=400)
+    if not body and not title:
+        return JSONResponse({"code": 400, "message": "消息内容不能为空"}, status_code=400)
+
+    from core.key_resolver import resolve_key, KeyType
+    from core.config_manager import get_users
+
+    resolved = resolve_key(recipient_key)
+    key_type = resolved.get("key_type")
+    server_targets = resolved.get("server_targets", {})
+
+    if not server_targets:
+        return JSONResponse(
+            {"code": 400, "message": f"无法找到收件人 '{recipient_key}' 的设备信息"},
+            status_code=400,
+        )
+
+    if key_type == KeyType.GROUP:
+        users_config = get_users()
+        target_user_keys = []
+        for uid in resolved.get("user_ids", []):
+            ud = users_config.get(uid, {})
+            ak = ud.get("aibark_key")
+            if ak:
+                target_user_keys.append(ak)
+        if not target_user_keys:
+            target_user_keys = [recipient_key]
+    else:
+        target_user_keys = [recipient_key]
+
+    primary_user_key = target_user_keys[0]
+
+    processing_context = {
+        "server_targets": server_targets,
+        "sender_params": {},
+        "skip_ai": not use_ai,
+        "use_history": False,
+        "specified_group": group or None,
+        "key_type": str(key_type),
+        "original_key": recipient_key,
+        "user_data": resolved.get("user_data", {}),
+        "user_ids": resolved.get("user_ids", []),
+        "raw_subtitle": "",
+        "extra_params": {},
+        "sent_by": "admin",
+    }
+
+    msg_id = _db.save_pending_message(
+        user_key=primary_user_key,
+        original_title=title,
+        original_body=body,
+        processing_context=processing_context,
+    )
+
+    _processor.notify()
+
+    return JSONResponse({
+        "code": 200,
+        "message": "消息已发送",
+        "data": {"id": msg_id, "status": "queued"},
+    })
+
+
 @router.post("/queue/edit/{msg_id}")
 async def edit_and_requeue(msg_id: str, request: Request, auth=Depends(_require_auth)):
     """Edit message content and re-queue for processing."""

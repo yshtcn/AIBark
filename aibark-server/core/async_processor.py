@@ -211,6 +211,7 @@ class AsyncProcessor:
         bark_group = route_result["bark_group"]
         router_model = route_result.get("model_used", "")
 
+        route_debug = route_result.pop("_debug", {})
         relay_steps.append({
             "step": 1,
             "name": "路由",
@@ -219,6 +220,7 @@ class AsyncProcessor:
             "bark_group": bark_group,
             "model": router_model,
             "input": {"title": raw_title, "body": raw_body, "specified_group": specified_group},
+            "debug": route_debug,
         })
 
         history = None
@@ -244,6 +246,7 @@ class AsyncProcessor:
 
         ai_processed = ai_result.pop("ai_processed", True)
         handler_model = ai_result.pop("model_used", "")
+        handler_debug = ai_result.pop("_debug", {})
 
         relay_steps.append({
             "step": 2,
@@ -256,6 +259,7 @@ class AsyncProcessor:
                 "body": ai_result.get("body", raw_body),
                 "subtitle": ai_result.get("subtitle", raw_subtitle),
             },
+            "debug": handler_debug,
         })
 
         # Combine model labels: "router:xxx, handler:yyy"

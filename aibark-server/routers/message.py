@@ -29,8 +29,39 @@ _SOURCE_LABELS = {
 }
 
 
+def _esc(s: str) -> str:
+    import html as _html
+    return _html.escape(str(s))
+
+
+def _debug_section(dbg: dict) -> str:
+    """Render collapsible prompt/response debug block."""
+    if not dbg:
+        return ""
+    note = dbg.get("note", "")
+    if note and len(dbg) == 1:
+        return f'<div class="rl-box"><div class="rl-box-label">说明</div><div class="rl-field"><span style="white-space:pre-wrap">{_esc(note)}</span></div></div>'
+
+    parts = []
+    if dbg.get("system_prompt"):
+        sp = _esc(dbg["system_prompt"])
+        parts.append(f'<details class="rl-sub"><summary>系统提示词</summary><pre class="rl-pre">{sp}</pre></details>')
+    if dbg.get("user_message"):
+        um = _esc(dbg["user_message"])
+        parts.append(f'<details class="rl-sub"><summary>发给 AI 的消息</summary><pre class="rl-pre">{um}</pre></details>')
+    if dbg.get("raw_response"):
+        rr = _esc(dbg["raw_response"])
+        parts.append(f'<details class="rl-sub"><summary>AI 原始回复</summary><pre class="rl-pre">{rr}</pre></details>')
+    if dbg.get("error"):
+        parts.append(f'<div style="color:#dc3545;font-size:.8rem;margin-top:4px">错误: {_esc(dbg["error"])}</div>')
+
+    if not parts:
+        return ""
+    return '<div class="rl-debug">' + "".join(parts) + "</div>"
+
+
 def _render_relay_steps(steps: list) -> str:
-    """Render relay steps as an HTML timeline."""
+    """Render relay steps as an HTML timeline with debug info."""
     if not steps:
         return ""
 
@@ -41,67 +72,51 @@ def _render_relay_steps(steps: list) -> str:
         source = s.get("source", "")
         model = s.get("model") or ""
         source_label = _SOURCE_LABELS.get(source, source)
+        dbg = s.get("debug", {})
 
-        # Step 1: routing
         if step_num == 1:
             handler_group = s.get("handler_group") or "-"
             bark_group = s.get("bark_group") or "-"
             inp = s.get("input", {})
-            inp_title = inp.get("title", "")
-            inp_body = inp.get("body", "")
-            specified = inp.get("specified_group")
+            specified = inp.get("specified_group") or ""
 
             detail = f"路由来源: <strong>{source_label}</strong>"
             if specified:
-                detail += f" &nbsp;|&nbsp; 发送方指定: <code>{specified}</code>"
-            detail += f"<br>处理分组: <strong>{handler_group}</strong>"
+                detail += f" &nbsp;|&nbsp; 发送方指定: <code>{_esc(specified)}</code>"
+            detail += f"<br>处理分组: <strong>{_esc(handler_group)}</strong>"
             if bark_group != handler_group:
-                detail += f" &nbsp;|&nbsp; Bark 分组: <code>{bark_group}</code>"
+                detail += f" &nbsp;|&nbsp; Bark 分组: <code>{_esc(bark_group)}</code>"
             if model:
-                detail += f"<br>使用模型: <code>{model}</code>"
+                detail += f"<br>使用模型: <code>{_esc(model)}</code>"
+            box = _debug_section(dbg)
 
-            input_html = ""
-            if inp_title or inp_body:
-                inp_title_esc = inp_title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                inp_body_esc = inp_body.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-                input_html = f"""<div class="rl-box">
-                  <div class="rl-box-label">输入</div>
-                  {'<div class="rl-field"><span>标题</span><span>' + inp_title_esc + '</span></div>' if inp_title_esc else ''}
-                  {'<div class="rl-field"><span>内容</span><span>' + inp_body_esc[:200] + ('...' if len(inp_body_esc) > 200 else '') + '</span></div>' if inp_body_esc else ''}
-                </div>"""
-
-        # Step 2: handler
         elif step_num == 2:
             group = s.get("group") or "-"
             ai_done = s.get("ai_processed", True)
             out = s.get("output", {})
-            out_title = (out.get("title") or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            out_body = (out.get("body") or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            out_title = _esc(out.get("title") or "")
+            out_body = _esc(out.get("body") or "")
 
-            detail = f"分组提示词: <strong>{group}</strong>"
+            detail = f"分组提示词: <strong>{_esc(group)}</strong>"
             if model:
-                detail += f" &nbsp;|&nbsp; 使用模型: <code>{model}</code>"
+                detail += f" &nbsp;|&nbsp; 使用模型: <code>{_esc(model)}</code>"
             if not ai_done:
                 detail += ' &nbsp;<span style="color:#856404;background:#fff3cd;padding:1px 6px;border-radius:3px;font-size:.8rem">无提示词，原文输出</span>'
-
-            input_html = ""
+            out_box = ""
             if out_title or out_body:
-                input_html = f"""<div class="rl-box">
-                  <div class="rl-box-label">AI 输出</div>
-                  {'<div class="rl-field"><span>标题</span><span>' + out_title + '</span></div>' if out_title else ''}
-                  {'<div class="rl-field"><span>内容</span><span>' + out_body[:200] + ('...' if len(out_body) > 200 else '') + '</span></div>' if out_body else ''}
-                </div>"""
+                out_box = f'<div class="rl-box"><div class="rl-box-label">AI 输出</div>{"<div class=rl-field><span>标题</span><span>" + out_title + "</span></div>" if out_title else ""}{"<div class=rl-field><span>内容</span><span>" + out_body[:300] + ("..." if len(out_body) > 300 else "") + "</span></div>" if out_body else ""}</div>'
+            box = out_box + _debug_section(dbg)
 
         else:
             detail = source_label
-            input_html = ""
+            box = _debug_section(dbg)
 
         items += f"""<div class="rl-step">
           <div class="rl-dot">{step_num}</div>
           <div class="rl-content">
             <div class="rl-title">Step {step_num}：{name}</div>
             <div class="rl-detail">{detail}</div>
-            {input_html}
+            {box}
           </div>
         </div>"""
 
@@ -222,6 +237,15 @@ async def view_message(request: Request, msg_id: str):
   .rl-field {{ display: flex; gap: 8px; margin-top: 3px; }}
   .rl-field > span:first-child {{ color: #888; min-width: 36px; flex-shrink: 0; }}
   .rl-field > span:last-child {{ color: #333; word-break: break-word; }}
+  .rl-debug {{ margin-top: 8px; }}
+  .rl-sub {{ margin-top: 4px; }}
+  .rl-sub summary {{ font-size: .78rem; color: #1a73e8; cursor: pointer; user-select: none; padding: 2px 0; }}
+  .rl-sub summary::-webkit-details-marker {{ display: none; }}
+  .rl-sub summary::before {{ content: "▶ "; font-size: .65rem; }}
+  .rl-sub[open] summary::before {{ content: "▼ "; }}
+  .rl-pre {{ background: #1e1e1e; color: #d4d4d4; border-radius: 6px; padding: 10px 12px; font-size: .78rem;
+             font-family: 'Cascadia Code', Consolas, monospace; line-height: 1.5;
+             white-space: pre-wrap; word-break: break-all; margin-top: 4px; max-height: 300px; overflow-y: auto; }}
 </style>
 </head>
 <body>

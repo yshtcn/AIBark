@@ -84,22 +84,34 @@ async def handle_message(
             json_mode=True,
         )
 
+        debug_info = {
+            "system_prompt": handler_prompt,
+            "user_message": user_message,
+            "raw_response": content,
+        }
+
         ai_result = _parse_ai_response(content)
 
         if not ai_result:
             logger.warning("AI returned invalid response for group '%s'", handler_group)
-            return _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False, model_nickname)
+            result = _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False, model_nickname)
+            result["_debug"] = debug_info
+            return result
 
         logger.info(
             "AI processed message for group '%s': title=%s (model: %s)",
             handler_group, ai_result.get("title", "")[:30], model_nickname,
         )
 
-        return _build_result(raw_title, raw_subtitle, raw_body, ai_result, original_params, default_params, True, model_nickname)
+        result = _build_result(raw_title, raw_subtitle, raw_body, ai_result, original_params, default_params, True, model_nickname)
+        result["_debug"] = debug_info
+        return result
 
     except Exception as e:
         logger.exception("AI handler failed for group '%s': %s", handler_group, e)
-        return _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False, "")
+        result = _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False, "")
+        result["_debug"] = {"error": str(e)}
+        return result
 
 
 def _build_user_message(
