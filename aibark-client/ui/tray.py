@@ -30,6 +30,7 @@ class SystemTray:
 
         self.tray.setToolTip("AIBark")
         self.tray.activated.connect(self._on_activated)
+        self.tray.messageClicked.connect(self.signals.toggle_window.emit)
 
         self._build_menu()
         self.tray.show()

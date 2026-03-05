@@ -338,10 +338,11 @@ def run_gui():
     controller = SyncController(sync_service, cache, window, tray)
 
     def toggle_window():
-        if window.isVisible():
+        if window.isVisible() and window.isActiveWindow():
             window.hide()
         else:
             window.show()
+            window.raise_()
             window.activateWindow()
 
     # ── Long-poll background thread ──
