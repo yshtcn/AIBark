@@ -202,15 +202,14 @@ async def route_message_ai(
 
     except Exception as e:
         logger.exception("AI routing failed: %s", e)
-
-    default = _default_group(groups)
-    return {
-        "handler_group": default,
-        "bark_group": bark_group_hint or default,
-        "source": "ai_fallback",
-        "model_used": "",
-        "_debug": {"error": str(e) if 'e' in dir() else "AI 调用失败"},
-    }
+        default = _default_group(groups)
+        return {
+            "handler_group": default,
+            "bark_group": bark_group_hint or default,
+            "source": "ai_fallback",
+            "model_used": "",
+            "_debug": {"error": str(e)},
+        }
 
 
 def _parse_route_response(content: str) -> dict:

@@ -5,6 +5,7 @@
       "API_type": "OpenAI",
       "url": "https://api.openai.com/v1/chat/completions",
       "API_key": "sk-your-api-key-here",
+      "timeout": 30,
       "choices": {
         "response_format": "text"
       }
@@ -14,6 +15,17 @@
       "API_type": "OpenAI",
       "url": "https://api.openai.com/v1/chat/completions",
       "API_key": "sk-your-api-key-here",
+      "timeout": 60,
+      "choices": {
+        "response_format": "json_object"
+      }
+    },
+    "local-ollama": {
+      "model": "qwen3.5:0.8b",
+      "API_type": "OpenAI",
+      "url": "http://localhost:11434/v1/chat/completions",
+      "API_key": "ollama",
+      "timeout": 120,
       "choices": {
         "response_format": "json_object"
       }

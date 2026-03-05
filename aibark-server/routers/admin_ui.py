@@ -614,7 +614,8 @@ async function loadModels() {
   const tb = document.getElementById('modelsTable');
   let h='';
   for (const [n,m] of Object.entries(models)) {
-    h+=`<tr><td>${esc(n)}</td><td>${esc(m.model)}</td><td>${esc(m.API_type)}</td><td style="font-size:.78rem;color:#888;max-width:200px;overflow:hidden;text-overflow:ellipsis">${esc(m.url||'-')}</td><td><button class="btn-sm" onclick="showEditModel('${esc(n)}')">编辑</button> <button class="btn-sm danger" onclick="deleteModel('${esc(n)}')">删除</button></td></tr>`;
+    const timeoutLabel = m.timeout != null ? `${m.timeout}s` : '60s(默认)';
+    h+=`<tr><td>${esc(n)}</td><td>${esc(m.model)}</td><td>${esc(m.API_type)}</td><td style="font-size:.78rem;color:#888;max-width:160px;overflow:hidden;text-overflow:ellipsis">${esc(m.url||'-')}</td><td style="color:#888;font-size:.8rem">${timeoutLabel}</td><td><button class="btn-sm" onclick="showEditModel('${esc(n)}')">编辑</button> <button class="btn-sm danger" onclick="deleteModel('${esc(n)}')">删除</button></td></tr>`;
   }
   tb.innerHTML = h||'<tr><td colspan="5" style="color:#888;text-align:center">暂无模型</td></tr>';
 
@@ -634,6 +635,7 @@ function showAddModel() {
     <div class="form-row"><label>API 类型</label><input type="text" id="nm-type" value="OpenAI"></div>
     <div class="form-row"><label>API 地址</label><input type="text" id="nm-url" placeholder="https://api.openai.com/v1/chat/completions"></div>
     <div class="form-row"><label>API Key</label><input type="password" id="nm-key" placeholder="sk-..."></div>
+    <div class="form-row"><label>超时时间（秒）</label><input type="number" id="nm-timeout" value="60" min="5" max="600" style="width:100px"><div class="hint">云端 API 建议 30s，本地 Ollama 等慢速模型建议 120s+</div></div>
     <div class="modal-actions"><button class="btn-secondary" onclick="closeModal()">取消</button><button class="btn-primary" onclick="doAddModel()">添加</button></div>`);
 }
 async function doAddModel() {
@@ -642,7 +644,8 @@ async function doAddModel() {
   const full = await api('/models');
   const data = full.data||{};
   if (!data.models) data.models={};
-  data.models[alias] = { model:document.getElementById('nm-model').value.trim(), API_type:document.getElementById('nm-type').value.trim(), url:document.getElementById('nm-url').value.trim(), API_key:document.getElementById('nm-key').value.trim(), choices:{response_format:'text'} };
+  const nmTimeout = parseInt(document.getElementById('nm-timeout').value)||60;
+  data.models[alias] = { model:document.getElementById('nm-model').value.trim(), API_type:document.getElementById('nm-type').value.trim(), url:document.getElementById('nm-url').value.trim(), API_key:document.getElementById('nm-key').value.trim(), timeout:nmTimeout, choices:{response_format:'text'} };
   await fetch(API+'/models',{method:'POST',headers:{'Authorization':'Bearer '+TOKEN,'Content-Type':'application/json'},body:JSON.stringify(data)});
   closeModal(); toast('已添加'); loadModels();
 }
@@ -655,16 +658,19 @@ function showEditModel(alias) {
       <div class="form-row"><label>API 类型</label><input type="text" id="em-type" value="${esc(m.API_type)}"></div>
       <div class="form-row"><label>API 地址</label><input type="text" id="em-url" value="${esc(m.url||'')}"></div>
       <div class="form-row"><label>API Key</label><input type="password" id="em-key" value="${esc(m.API_key||'')}"></div>
+      <div class="form-row"><label>超时时间（秒）</label><input type="number" id="em-timeout" value="${m.timeout||60}" min="5" max="600" style="width:100px"><div class="hint">云端 API 建议 30s，本地 Ollama 等建议 120s+</div></div>
       <div class="modal-actions"><button class="btn-secondary" onclick="closeModal()">取消</button><button class="btn-primary" onclick="doEditModel('${esc(alias)}')">保存</button></div>`);
   });
 }
 async function doEditModel(alias) {
   const full = await api('/models');
   const data = full.data||{};
+  const emTimeout = parseInt(document.getElementById('em-timeout').value)||60;
   data.models[alias].model = document.getElementById('em-model').value.trim();
   data.models[alias].API_type = document.getElementById('em-type').value.trim();
   data.models[alias].url = document.getElementById('em-url').value.trim();
   data.models[alias].API_key = document.getElementById('em-key').value.trim();
+  data.models[alias].timeout = emTimeout;
   await fetch(API+'/models',{method:'POST',headers:{'Authorization':'Bearer '+TOKEN,'Content-Type':'application/json'},body:JSON.stringify(data)});
   closeModal(); toast('已保存'); loadModels();
 }

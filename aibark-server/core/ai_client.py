@@ -1,3 +1,11 @@
+"""
+OpenAI-compatible AI client with per-model timeout and full-group fallback.
+
+Model group strategies:
+  - "fallback": try models in config order; on failure try next
+  - "random": shuffle models, then try each until one succeeds
+In both strategies EVERY model in the group is attempted before raising an error.
+"""
 import json
 import random
 import logging
@@ -9,35 +17,7 @@ from core.config_manager import get_models_config
 
 logger = logging.getLogger(__name__)
 
-
-def _select_model(model_group: Optional[str], config_dir: Optional[str] = None) -> dict:
-    """Select a model from a model group based on its routing strategy."""
-    models_config = get_models_config(config_dir)
-    all_models = models_config.get("models", {})
-    model_groups = models_config.get("model_Group", {})
-
-    if not model_group or model_group not in model_groups:
-        if all_models:
-            first_name = next(iter(all_models))
-            return {**all_models[first_name], "nickname": first_name}
-        raise ValueError("No models configured")
-
-    group = model_groups[model_group]
-    strategy = group.get("type", "random")
-    model_names = group.get("models", [])
-
-    if not model_names:
-        raise ValueError(f"Model group '{model_group}' has no models")
-
-    if strategy == "random":
-        chosen = random.choice(model_names)
-    else:
-        chosen = model_names[0]
-
-    if chosen not in all_models:
-        raise ValueError(f"Model '{chosen}' not found in models config")
-
-    return {**all_models[chosen], "nickname": chosen}
+DEFAULT_TIMEOUT = 60.0  # seconds — overridden per model via "timeout" field
 
 
 async def call_ai_model(
@@ -50,10 +30,13 @@ async def call_ai_model(
 ) -> tuple[str, str]:
     """
     Call an AI model via OpenAI-compatible API.
-    Supports fallback strategy: if first model fails, try next in group.
+
+    Tries every model in the group before giving up:
+    - "fallback"  → ordered, first to last
+    - "random"    → shuffled order (different each call)
 
     Returns:
-        (content, model_nickname): the response text and the nickname of the model used.
+        (content, model_nickname)
     """
     models_config = get_models_config(config_dir)
     model_groups = models_config.get("model_Group", {})
@@ -62,21 +45,44 @@ async def call_ai_model(
     if model_group and model_group in model_groups:
         group = model_groups[model_group]
         strategy = group.get("type", "random")
-        model_names = group.get("models", [])
+        model_names = list(group.get("models", []))
 
-        if strategy == "fallback":
-            return await _call_with_fallback(
-                model_names, all_models, system_prompt, user_message, history, json_mode
-            )
-        else:
-            shuffled = list(model_names)
-            random.shuffle(shuffled)
-            return await _call_with_fallback(
-                shuffled, all_models, system_prompt, user_message, history, json_mode
-            )
+        if not model_names:
+            raise ValueError(f"Model group '{model_group}' has no models configured")
 
+        if strategy == "random":
+            random.shuffle(model_names)
+        # For both strategies we now try every model in order
+        return await _call_with_fallback(
+            model_names, all_models, system_prompt, user_message, history, json_mode,
+            group_name=model_group,
+        )
+
+    # No group specified — use first available model
     model_info = _select_model(model_group, config_dir)
     return await _call_single_model(model_info, system_prompt, user_message, history, json_mode)
+
+
+def _select_model(model_group: Optional[str], config_dir: Optional[str] = None) -> dict:
+    """Select a single model (fallback when no group is specified)."""
+    models_config = get_models_config(config_dir)
+    all_models = models_config.get("models", {})
+    model_groups = models_config.get("model_Group", {})
+
+    if not model_group or model_group not in model_groups:
+        if all_models:
+            first_name = next(iter(all_models))
+            return {**all_models[first_name], "nickname": first_name}
+        raise ValueError("No models configured")
+
+    group = model_groups[model_group]
+    model_names = group.get("models", [])
+    if not model_names:
+        raise ValueError(f"Model group '{model_group}' has no models")
+    chosen = model_names[0]
+    if chosen not in all_models:
+        raise ValueError(f"Model '{chosen}' not found in models config")
+    return {**all_models[chosen], "nickname": chosen}
 
 
 async def _call_with_fallback(
@@ -86,22 +92,50 @@ async def _call_with_fallback(
     user_message: str,
     history: Optional[list[dict]],
     json_mode: bool,
+    group_name: str = "",
 ) -> tuple[str, str]:
-    last_error = None
-    for name in model_names:
+    """Try each model in order; log failures and continue to next."""
+    errors: list[str] = []
+    total = len(model_names)
+
+    for idx, name in enumerate(model_names, start=1):
         model_info = all_models.get(name)
         if not model_info:
+            logger.warning("[%s] Model '%s' not found in models config, skipping", group_name, name)
+            errors.append(f"{name}: not configured")
             continue
+
+        timeout = float(model_info.get("timeout", DEFAULT_TIMEOUT))
+        logger.info(
+            "[%s] Trying model %d/%d: '%s' (timeout=%.0fs)",
+            group_name or "?", idx, total, name, timeout,
+        )
         try:
             return await _call_single_model(
                 {**model_info, "nickname": name},
                 system_prompt, user_message, history, json_mode,
             )
+        except httpx.ReadTimeout:
+            msg = f"{name}: ReadTimeout (>{timeout:.0f}s)"
+            logger.warning("[%s] %s — trying next model", group_name, msg)
+            errors.append(msg)
+        except httpx.ConnectTimeout:
+            msg = f"{name}: ConnectTimeout"
+            logger.warning("[%s] %s — trying next model", group_name, msg)
+            errors.append(msg)
+        except httpx.HTTPStatusError as e:
+            msg = f"{name}: HTTP {e.response.status_code}"
+            logger.warning("[%s] %s — trying next model", group_name, msg)
+            errors.append(msg)
         except Exception as e:
-            logger.warning("Model '%s' failed: %s, trying next", name, e)
-            last_error = e
+            msg = f"{name}: {type(e).__name__}: {e}"
+            logger.warning("[%s] %s — trying next model", group_name, msg)
+            errors.append(msg)
 
-    raise RuntimeError(f"All models failed. Last error: {last_error}")
+    summary = "; ".join(errors)
+    raise RuntimeError(
+        f"All {total} model(s) in group '{group_name}' failed. Errors: [{summary}]"
+    )
 
 
 async def _call_single_model(
@@ -116,6 +150,7 @@ async def _call_single_model(
     model_name = model_info.get("model", "")
     nickname = model_info.get("nickname", model_name)
     choices = model_info.get("choices", {})
+    timeout = float(model_info.get("timeout", DEFAULT_TIMEOUT))
 
     messages = [{"role": "system", "content": system_prompt}]
     if history:
@@ -132,9 +167,7 @@ async def _call_single_model(
         "Authorization": f"Bearer {api_key}",
     }
 
-    logger.info("Calling model '%s' (%s)", nickname, model_name)
-
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(url, json=payload, headers=headers)
         resp.raise_for_status()
         data = resp.json()
