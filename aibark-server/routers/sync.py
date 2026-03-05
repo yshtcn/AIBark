@@ -3,6 +3,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
+from fastapi import Request
 
 from core.key_resolver import resolve_key, KeyType
 from core.notification_hub import NotificationHub
@@ -109,6 +110,39 @@ async def sync_groups(
     sorted_groups = sorted(groups_info.values(), key=lambda x: x["latest_at"], reverse=True)
 
     return JSONResponse({"code": 200, "data": sorted_groups})
+
+
+@router.post("/sync/read")
+async def sync_read(
+    request: Request,
+    user_key: str = Query(..., description="用户 key（AU_/AG_）"),
+):
+    """Mark message(s) as read for client; body: { \"msg_id\": \"id\" } or { \"msg_ids\": [\"id1\", \"id2\"] } or { \"all\": true }."""
+    if not _db:
+        return JSONResponse({"code": 500, "message": "DB not initialized"}, status_code=500)
+    resolved = resolve_key(user_key)
+    if resolved["key_type"] == KeyType.DEVICE:
+        return JSONResponse(
+            {"code": 400, "message": "sync requires AU_ or AG_ key"},
+            status_code=400,
+        )
+    try:
+        body = await request.json() or {}
+    except Exception:
+        body = {}
+    if body.get("all"):
+        _db.mark_all_read_for_user(user_key)
+        return JSONResponse({"code": 200, "message": "ok"})
+    msg_id = body.get("msg_id")
+    msg_ids = body.get("msg_ids")
+    if msg_id:
+        msg_ids = [msg_id]
+    if not msg_ids:
+        return JSONResponse({"code": 400, "message": "missing msg_id, msg_ids, or all"}, status_code=400)
+    for mid in msg_ids:
+        if mid:
+            _db.mark_as_read(mid)
+    return JSONResponse({"code": 200, "message": "ok"})
 
 
 @router.get("/sync/queue")

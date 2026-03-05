@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QListWidget, QListWidgetItem, QLabel, QPushButton, QStatusBar,
     QMenu, QFrame,
 )
-from PySide6.QtCore import Qt, Signal, QSize
+from PySide6.QtCore import Qt, Signal, QSize, QPoint
 from PySide6.QtGui import QAction, QPalette, QColor
 
 from core.cache import LocalCache
@@ -202,6 +202,8 @@ class MessageCard(QFrame):
 class MainWindow(QMainWindow):
     sync_requested = Signal()
     full_sync_requested = Signal()
+    mark_read_requested = Signal(str)
+    mark_all_read_requested = Signal()
 
     def __init__(self, cache: LocalCache, server_url: str = "", parent=None):
         super().__init__(parent)
@@ -244,6 +246,13 @@ class MainWindow(QMainWindow):
         self.last_sync_label = QLabel("尚未同步")
         self.status_bar.addWidget(self.last_sync_label)
 
+        self.read_all_btn = QPushButton("全部已读")
+        self.read_all_btn.setObjectName("syncBtn")
+        self.read_all_btn.setFixedWidth(72)
+        self.read_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.read_all_btn.clicked.connect(self.mark_all_read_requested.emit)
+        self.status_bar.addPermanentWidget(self.read_all_btn)
+
         sync_btn = QPushButton("立即同步")
         sync_btn.setObjectName("syncBtn")
         sync_btn.setFixedWidth(80)
@@ -252,13 +261,18 @@ class MainWindow(QMainWindow):
         self.status_bar.addPermanentWidget(sync_btn)
 
     def refresh_groups(self):
-        """Rebuild tabs from local cache."""
+        """Rebuild tabs from local cache; prepend virtual tabs 全部 and 未读."""
         current_group = None
         if self.tabs.currentIndex() >= 0:
             current_group = self.tabs.tabText(self.tabs.currentIndex()).split(" (")[0]
 
         self.tabs.clear()
-        groups = self.cache.get_all_groups()
+        total_count, total_unread = self.cache.get_totals()
+        virtual = [
+            {"group_name": "全部", "msg_count": total_count, "unread_count": total_unread, "pinned": 1},
+            {"group_name": "未读", "msg_count": total_unread, "unread_count": total_unread, "pinned": 1},
+        ]
+        groups = virtual + self.cache.get_all_groups()
 
         restore_idx = 0
         for i, g in enumerate(groups):
@@ -279,8 +293,12 @@ class MainWindow(QMainWindow):
         list_widget = QListWidget()
         list_widget.setProperty("group_name", group_name)
         list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        list_widget.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        list_widget.customContextMenuRequested.connect(
+            lambda pos: self._on_message_list_context_menu(pos, list_widget)
+        )
 
-        messages = self.cache.get_messages_by_group(group_name, limit=200)
+        messages = self._get_messages_for_group(group_name)
         for msg in messages:
             item = QListWidgetItem()
             card = MessageCard(msg)
@@ -294,6 +312,29 @@ class MainWindow(QMainWindow):
 
         return list_widget
 
+    def _get_messages_for_group(self, group_name: str, limit: int = 200):
+        if group_name == "全部":
+            return self.cache.get_messages_all(limit=limit)
+        if group_name == "未读":
+            return self.cache.get_messages_unread(limit=limit)
+        return self.cache.get_messages_by_group(group_name, limit=limit)
+
+    def _on_message_list_context_menu(self, pos: QPoint, list_widget: QListWidget):
+        item = list_widget.itemAt(pos)
+        if not item:
+            return
+        widget = list_widget.itemWidget(item)
+        if not isinstance(widget, MessageCard):
+            return
+        msg_id = widget.msg.get("id", "")
+        if not msg_id:
+            return
+        menu = QMenu(self)
+        read_action = QAction("标记已读", menu)
+        read_action.triggered.connect(lambda: self.mark_read_requested.emit(msg_id))
+        menu.addAction(read_action)
+        menu.exec(list_widget.mapToGlobal(pos))
+
     def _on_message_clicked(self, item: QListWidgetItem, list_widget: QListWidget):
         widget = list_widget.itemWidget(item)
         if isinstance(widget, MessageCard):
@@ -301,8 +342,8 @@ class MainWindow(QMainWindow):
             msg_id = msg.get("id", "")
             if self.server_url and msg_id:
                 webbrowser.open(f"{self.server_url}/message/{msg_id}")
-
             self.cache.mark_read(msg_id)
+            self.mark_read_requested.emit(msg_id)
             self.refresh_groups()
 
     def _on_tab_context_menu(self, pos):
@@ -314,12 +355,16 @@ class MainWindow(QMainWindow):
 
         menu = QMenu(self)
 
-        pin_action = QAction("置顶/取消置顶", menu)
-        pin_action.triggered.connect(lambda: self._toggle_pin(group_name))
-        menu.addAction(pin_action)
+        if group_name not in ("全部", "未读"):
+            pin_action = QAction("置顶/取消置顶", menu)
+            pin_action.triggered.connect(lambda: self._toggle_pin(group_name))
+            menu.addAction(pin_action)
 
         read_action = QAction("全部已读", menu)
-        read_action.triggered.connect(lambda: self._mark_group_read(group_name))
+        if group_name in ("全部", "未读"):
+            read_action.triggered.connect(self.mark_all_read_requested.emit)
+        else:
+            read_action.triggered.connect(lambda: self._mark_group_read(group_name))
         menu.addAction(read_action)
 
         menu.exec(self.tabs.tabBar().mapToGlobal(pos))

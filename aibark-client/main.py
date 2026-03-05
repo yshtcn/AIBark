@@ -78,6 +78,33 @@ class SyncWorker(QObject):
             loop.close()
 
 
+class MarkReadWorker(QObject):
+    finished = QtSignal(bool)
+
+    def __init__(self, sync_service: SyncService, msg_id: Optional[str] = None, all_read: bool = False):
+        super().__init__()
+        self._sync_service = sync_service
+        self._msg_id = msg_id
+        self._all_read = all_read
+
+    @Slot()
+    def run(self):
+        loop = asyncio.new_event_loop()
+        try:
+            if self._all_read:
+                ok = loop.run_until_complete(self._sync_service.mark_all_read())
+            elif self._msg_id:
+                ok = loop.run_until_complete(self._sync_service.mark_read(self._msg_id))
+            else:
+                ok = True
+            self.finished.emit(ok)
+        except Exception as e:
+            logger.exception("Mark read error: %s", e)
+            self.finished.emit(False)
+        finally:
+            loop.close()
+
+
 class LongPollWorker(QObject):
     sync_needed = QtSignal()
     connection_status = QtSignal(bool)
@@ -159,6 +186,7 @@ class SyncController(QObject):
         self._tray = tray
         self._sync_running = False
         self._active_pairs: list[tuple[QThread, SyncWorker]] = []
+        self._mark_read_pairs: list[tuple[QThread, MarkReadWorker]] = []
 
     @Slot()
     def do_sync(self):
@@ -235,6 +263,51 @@ class SyncController(QObject):
             self._active_pairs.remove(pair)
         thread.deleteLater()
 
+    @Slot(str)
+    def request_mark_read(self, msg_id: str):
+        if not msg_id:
+            return
+        thread = QThread()
+        worker = MarkReadWorker(self._sync_service, msg_id=msg_id)
+        worker.moveToThread(thread)
+        pair = (thread, worker)
+        self._mark_read_pairs.append(pair)
+        worker.finished.connect(lambda ok: self._on_mark_read_done(ok, msg_id=msg_id, all_read=False))
+        thread.started.connect(worker.run)
+        thread.finished.connect(lambda: self._on_mark_read_thread_done(pair, thread))
+        thread.start()
+
+    @Slot()
+    def request_mark_all_read(self):
+        thread = QThread()
+        worker = MarkReadWorker(self._sync_service, all_read=True)
+        worker.moveToThread(thread)
+        pair = (thread, worker)
+        self._mark_read_pairs.append(pair)
+        worker.finished.connect(lambda ok: self._on_mark_read_done(ok, all_read=True))
+        thread.started.connect(worker.run)
+        thread.finished.connect(lambda: self._on_mark_read_thread_done(pair, thread))
+        thread.start()
+
+    def _on_mark_read_done(self, ok: bool, msg_id: Optional[str] = None, all_read: bool = False):
+        if ok:
+            if all_read:
+                self._cache.mark_all_read()
+            elif msg_id:
+                self._cache.mark_read(msg_id)
+            self._window.refresh_groups()
+            all_groups = self._cache.get_all_groups()
+            total_unread = sum(g.get("unread_count", 0) for g in all_groups)
+            self._tray.set_unread_count(total_unread)
+        sender = self.sender()
+        if sender and isinstance(sender, MarkReadWorker):
+            sender.thread().quit()
+
+    def _on_mark_read_thread_done(self, pair, thread):
+        if pair in self._mark_read_pairs:
+            self._mark_read_pairs.remove(pair)
+        thread.deleteLater()
+
 
 def run_gui():
     from ui.setup_dialog import needs_setup, run_setup
@@ -296,6 +369,8 @@ def run_gui():
     tray.signals.quit_requested.connect(quit_app)
     window.sync_requested.connect(controller.do_sync)
     window.full_sync_requested.connect(controller.do_full_sync)
+    window.mark_read_requested.connect(controller.request_mark_read)
+    window.mark_all_read_requested.connect(controller.request_mark_all_read)
 
     window.refresh_groups()
     controller.do_sync()

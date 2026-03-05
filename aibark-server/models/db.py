@@ -80,6 +80,7 @@ class MessageDB:
                 "processing_context": "TEXT NOT NULL DEFAULT '{}'",
                 "is_read": "INTEGER NOT NULL DEFAULT 0",
                 "model_used": "TEXT NOT NULL DEFAULT ''",
+                "bark_message_id": "TEXT",
             }
             for col_name, col_def in migrations.items():
                 if col_name not in columns:
@@ -224,6 +225,15 @@ class MessageDB:
                 params,
             )
 
+    def update_bark_message_id(self, msg_id: str, bark_message_id: Optional[str]):
+        """Store Bark server message ID for update/recall."""
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE messages SET bark_message_id = ?, updated_at = ? WHERE id = ?",
+                (bark_message_id, now, msg_id),
+            )
+
     def increment_retry(self, msg_id: str):
         now = time.time()
         with self._connect() as conn:
@@ -260,6 +270,15 @@ class MessageDB:
             conn.execute(
                 "UPDATE messages SET is_read = 1, updated_at = ? WHERE id = ?",
                 (now, msg_id),
+            )
+
+    def mark_all_read_for_user(self, user_key: str):
+        """Mark all messages for a user as read (for sync/read all)."""
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE messages SET is_read = 1, updated_at = ? WHERE user_key = ?",
+                (now, user_key),
             )
 
     def update_processing_context(self, msg_id: str, extra: dict):

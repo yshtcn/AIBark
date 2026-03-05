@@ -96,3 +96,47 @@ class SyncService:
         except Exception as e:
             logger.exception("Fetch groups failed: %s", e)
             return []
+
+    async def mark_read(self, msg_id: str) -> bool:
+        """Mark one message as read on server. Returns True on success."""
+        url = f"{self.server_url}/sync/read"
+        params = {"user_key": self.user_key}
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.post(
+                    url, params=params, json={"msg_id": msg_id}
+                )
+                return resp.status_code == 200 and (resp.json() or {}).get("code") == 200
+        except Exception as e:
+            logger.exception("Mark read failed: %s", e)
+            return False
+
+    async def mark_read_batch(self, msg_ids: list[str]) -> bool:
+        """Mark multiple messages as read on server."""
+        if not msg_ids:
+            return True
+        url = f"{self.server_url}/sync/read"
+        params = {"user_key": self.user_key}
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(
+                    url, params=params, json={"msg_ids": msg_ids}
+                )
+                return resp.status_code == 200 and (resp.json() or {}).get("code") == 200
+        except Exception as e:
+            logger.exception("Mark read batch failed: %s", e)
+            return False
+
+    async def mark_all_read(self) -> bool:
+        """Mark all messages as read on server."""
+        url = f"{self.server_url}/sync/read"
+        params = {"user_key": self.user_key}
+        try:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await client.post(
+                    url, params=params, json={"all": True}
+                )
+                return resp.status_code == 200 and (resp.json() or {}).get("code") == 200
+        except Exception as e:
+            logger.exception("Mark all read failed: %s", e)
+            return False

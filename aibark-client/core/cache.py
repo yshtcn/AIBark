@@ -109,6 +109,32 @@ class LocalCache:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def get_messages_all(self, limit: int = 200) -> list[dict]:
+        """All messages across groups, newest first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM messages ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_messages_unread(self, limit: int = 200) -> list[dict]:
+        """Unread messages only, newest first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE is_read = 0 ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_totals(self) -> tuple[int, int]:
+        """Return (total_message_count, total_unread_count)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) as cnt, SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) as unread FROM messages"
+            ).fetchone()
+            return (row["cnt"] or 0, row["unread"] or 0)
+
     def get_all_groups(self) -> list[dict]:
         """Get all groups with message counts and latest message time, respecting pin order."""
         with self._connect() as conn:
@@ -134,6 +160,11 @@ class LocalCache:
             conn.execute(
                 "UPDATE messages SET is_read = 1 WHERE group_name = ?", (group_name,)
             )
+
+    def mark_all_read(self):
+        """Mark all messages as read locally."""
+        with self._connect() as conn:
+            conn.execute("UPDATE messages SET is_read = 1")
 
     def toggle_pin(self, group_name: str, pinned: bool):
         with self._connect() as conn:
