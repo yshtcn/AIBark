@@ -114,8 +114,9 @@ class AsyncProcessor:
                 push_params, group, ai_processed = self._build_raw_params(
                     raw_title, raw_subtitle, raw_body, sender_params, specified_group,
                 )
+                model_used = ""
             else:
-                push_params, group, ai_processed = await self._do_ai(
+                push_params, group, ai_processed, model_used = await self._do_ai(
                     raw_title, raw_subtitle, raw_body,
                     sender_params, specified_group,
                     user_data, user_key, use_history,
@@ -136,6 +137,7 @@ class AsyncProcessor:
                 bark_params=bark_params_str,
                 ai_processed=ai_processed,
                 status=STATUS_COMPLETED,
+                model_used=model_used,
             )
 
             if key_type == "group" and user_ids:
@@ -179,18 +181,27 @@ class AsyncProcessor:
         user_data: dict,
         user_key: str,
         use_history: bool,
-    ) -> tuple[dict, str, bool]:
-        """Run AI routing + handling. Raises on failure (caller decides fallback)."""
-        route_result = route_message(raw_title, raw_body, specified_group)
+    ) -> tuple[dict, str, bool, str]:
+        """
+        Run AI relay pipeline: routing → handling.
+        Step 1 (Router AI) outputs JSON → passed as context to Step 2 (Handler AI).
+        Raises on failure (caller decides fallback).
+
+        Returns: (push_params, group, ai_processed, model_used)
+        """
+        # ── Step 1: Route ──
+        route_result = route_message(raw_title, raw_body, specified_group, self.config_dir)
 
         if route_result["source"] == "pending_ai":
             route_result = await route_message_ai(
                 raw_title, raw_body, user_data,
+                config_dir=self.config_dir,
                 specified_group_hint=specified_group,
             )
 
         handler_group = route_result["handler_group"]
         bark_group = route_result["bark_group"]
+        router_model = route_result.get("model_used", "")
 
         history = None
         if use_history:
@@ -200,6 +211,7 @@ class AsyncProcessor:
                 count=20,
             )
 
+        # ── Step 2: Handle (receives route_context as relay input) ──
         ai_result = await handle_message(
             handler_group=handler_group,
             raw_title=raw_title,
@@ -208,10 +220,21 @@ class AsyncProcessor:
             original_params=sender_params,
             user_data=user_data,
             history=history,
+            route_context=route_result,
             config_dir=self.config_dir,
         )
 
         ai_processed = ai_result.pop("ai_processed", True)
+        handler_model = ai_result.pop("model_used", "")
+
+        # Combine model labels: "router:xxx, handler:yyy"
+        model_parts = []
+        if router_model:
+            model_parts.append(f"router:{router_model}")
+        if handler_model:
+            model_parts.append(f"handler:{handler_model}")
+        combined_model = ", ".join(model_parts)
+
         push_params: dict = {}
 
         push_params["title"] = ai_result.get("title", raw_title)
@@ -231,7 +254,7 @@ class AsyncProcessor:
             if k not in push_params:
                 push_params[k] = v
 
-        return push_params, group, ai_processed
+        return push_params, group, ai_processed, combined_model
 
     @staticmethod
     def _build_raw_params(

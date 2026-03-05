@@ -2,6 +2,7 @@
 Step 2: Process message using the group's dedicated AI model and prompt.
 
 - Uses the group's handler_model_group and handler_prompt
+- Receives route_context from Step 1 (Router AI JSON) for richer context
 - AI returns JSON with title and body (and optionally other Bark params)
 - Original message params (level, sound, etc.) are NOT overridden by AI
 - Group default_params fill in anything not set by message or AI
@@ -24,6 +25,7 @@ async def handle_message(
     original_params: dict[str, Any],
     user_data: Optional[dict] = None,
     history: Optional[list[dict]] = None,
+    route_context: Optional[dict] = None,
     config_dir: Optional[str] = None,
 ) -> dict[str, Any]:
     """
@@ -35,9 +37,11 @@ async def handle_message(
         original_params: Params from the sender (level, sound, etc.) — these take priority
         user_data: User config data
         history: Recent message history for context
+        route_context: JSON output from the Router AI (Step 1), passed as context to Handler AI
 
     Returns:
-        Dict with final Bark push params. Priority order:
+        Dict with final Bark push params plus "ai_processed" and "model_used".
+        Priority order:
         1. original_params (sender-specified) — never overridden
         2. AI-generated params (title, body, and optionally others)
         3. Group default_params — fill remaining gaps
@@ -58,9 +62,9 @@ async def handle_message(
 
     if not handler_prompt:
         logger.warning("No handler_prompt for group '%s', returning raw content", handler_group)
-        return _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False)
+        return _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False, "")
 
-    user_message = _build_user_message(raw_title, raw_subtitle, raw_body)
+    user_message = _build_user_message(raw_title, raw_subtitle, raw_body, route_context)
 
     ai_history = []
     if history:
@@ -71,7 +75,7 @@ async def handle_message(
             })
 
     try:
-        response = await call_ai_model(
+        content, model_nickname = await call_ai_model(
             system_prompt=handler_prompt,
             user_message=user_message,
             model_group=handler_model_group,
@@ -80,24 +84,42 @@ async def handle_message(
             json_mode=True,
         )
 
-        ai_result = _parse_ai_response(response)
+        ai_result = _parse_ai_response(content)
 
         if not ai_result:
             logger.warning("AI returned invalid response for group '%s'", handler_group)
-            return _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False)
+            return _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False, model_nickname)
 
-        logger.info("AI processed message for group '%s': title=%s",
-                     handler_group, ai_result.get("title", "")[:30])
+        logger.info(
+            "AI processed message for group '%s': title=%s (model: %s)",
+            handler_group, ai_result.get("title", "")[:30], model_nickname,
+        )
 
-        return _build_result(raw_title, raw_subtitle, raw_body, ai_result, original_params, default_params, True)
+        return _build_result(raw_title, raw_subtitle, raw_body, ai_result, original_params, default_params, True, model_nickname)
 
     except Exception as e:
         logger.exception("AI handler failed for group '%s': %s", handler_group, e)
-        return _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False)
+        return _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False, "")
 
 
-def _build_user_message(title: str, subtitle: str, body: str) -> str:
+def _build_user_message(
+    title: str,
+    subtitle: str,
+    body: str,
+    route_context: Optional[dict] = None,
+) -> str:
     parts = []
+    if route_context:
+        # Pass routing decision as context so the handler AI understands intent
+        ctx_parts = []
+        if route_context.get("handler_group"):
+            ctx_parts.append(f"分组: {route_context['handler_group']}")
+        if route_context.get("bark_group") and route_context.get("bark_group") != route_context.get("handler_group"):
+            ctx_parts.append(f"原始分组名: {route_context['bark_group']}")
+        if route_context.get("source"):
+            ctx_parts.append(f"路由来源: {route_context['source']}")
+        if ctx_parts:
+            parts.append("[路由信息] " + " | ".join(ctx_parts))
     if title:
         parts.append(f"标题: {title}")
     if subtitle:
@@ -134,11 +156,15 @@ def _build_result(
     original_params: dict,
     default_params: dict,
     ai_processed: bool,
+    model_used: str,
 ) -> dict[str, Any]:
     """
     Merge results with priority: original_params > ai_result > default_params > raw content.
     """
-    result: dict[str, Any] = {"ai_processed": ai_processed}
+    result: dict[str, Any] = {
+        "ai_processed": ai_processed,
+        "model_used": model_used,
+    }
 
     result["title"] = ai_result.get("title", raw_title) or raw_title
     result["body"] = ai_result.get("body", raw_body) or raw_body

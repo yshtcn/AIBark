@@ -193,8 +193,12 @@ tr:hover td{background:#fafbff}
           <div class="form-row"><label>路由器使用的模型组</label>
             <input type="text" id="routerModelGroup" placeholder="default_group">
           </div>
+          <div class="form-row"><label>分组映射 (group_mapping)</label>
+            <textarea id="routerGroupMapping" rows="4" placeholder='{"stock": "finance", "crypto": "finance"}'></textarea>
+            <div class="hint">客户端使用的分组名 → 系统处理分组名。推送时 Bark 保留客户端原始分组名，AI 处理使用映射后的系统分组。JSON 格式。</div>
+          </div>
           <div class="form-row">
-            <div class="hint" style="background:#e8f0fe;padding:8px 12px;border-radius:6px;margin-top:4px">当消息指定了系统中不存在的组名时，AI 路由器会自动判断应该使用哪个系统组的模型和提示词来处理。发送方指定的组名会作为参考线索传给 AI。</div>
+            <div class="hint" style="background:#e8f0fe;padding:8px 12px;border-radius:6px;margin-top:4px">优先级：指定组 → 分组映射 → 关键词匹配 → AI 路由。路由 AI 会收到所有分组的名称和描述，以 JSON 格式返回路由决策。</div>
           </div>
           <div style="margin-top:.75rem"><button class="btn-primary" onclick="saveRouter()">保存路由器配置</button></div>
         </div>
@@ -455,6 +459,7 @@ async function loadPrompts() {
   const router = _promptsData.router || {};
   document.getElementById('routerPrompt').value = router.system_prompt || '';
   document.getElementById('routerModelGroup').value = router.model_group || '';
+  document.getElementById('routerGroupMapping').value = JSON.stringify(router.group_mapping||{}, null, 2);
 
   const groups = _promptsData.groups || {};
   const el = document.getElementById('promptGroupsList');
@@ -474,9 +479,12 @@ async function loadPrompts() {
   el.innerHTML = h;
 }
 async function saveRouter() {
+  let groupMapping = {};
+  try { groupMapping = JSON.parse(document.getElementById('routerGroupMapping').value||'{}'); } catch(e) { toast('分组映射 JSON 格式错误', true); return; }
   _promptsData.router = {
     system_prompt: document.getElementById('routerPrompt').value.trim(),
     model_group: document.getElementById('routerModelGroup').value.trim(),
+    group_mapping: groupMapping,
   };
   await fetch(API+'/prompts',{method:'POST',headers:{'Authorization':'Bearer '+TOKEN,'Content-Type':'application/json'},body:JSON.stringify(_promptsData)});
   toast('路由器配置已保存'); loadPrompts();
@@ -724,9 +732,11 @@ async function loadMessages() {
   for (const m of msgs) {
     const aiTag = m.ai_processed ? '<span class="tag" style="background:#d4edda;color:#155724">AI</span>' : '<span class="tag" style="background:#f8d7da;color:#721c24">原文</span>';
     const statusTag = _statusTag(m.status, m.push_status);
+    const unreadTag = !m.is_read ? '<span class="tag" style="background:#ff4444;color:#fff;font-size:.72rem">未读</span>' : '';
     const ts = m.created_at ? new Date(m.created_at*1000).toLocaleString('zh-CN') : '';
+    const modelTags = m.model_used ? m.model_used.split(', ').map(p=>`<span class="tag" style="background:#f0f0f0;color:#555;font-family:monospace;font-size:.72rem">${esc(p.trim())}</span>`).join('') : '';
     h+=`<div class="msg-item" onclick="showMsgDetail('${esc(m.id)}')">
-      <div style="display:flex;align-items:center;gap:6px">${aiTag}${statusTag}<span class="tag">${esc(m.group_name||'-')}</span><span class="msg-title" style="flex:1">${esc(m.title||m.original_title||'(无标题)')}</span><span style="color:#999;font-size:.78rem">${ts}</span></div>
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${unreadTag}${aiTag}${statusTag}<span class="tag">${esc(m.group_name||'-')}</span>${modelTags}<span class="msg-title" style="flex:1">${esc(m.title||m.original_title||'(无标题)')}</span><span style="color:#999;font-size:.78rem">${ts}</span></div>
       <div class="msg-body" style="margin-top:4px">${esc((m.body||m.original_body||'').substring(0,120))}${(m.body||m.original_body||'').length>120?'...':''}</div></div>`;
   }
   el.innerHTML=h;
@@ -752,7 +762,9 @@ function showMsgDetail(msgId) {
     if (m.ai_processed&&(m.original_title||m.original_body)) {
       origHtml=`<div style="margin-top:1rem;padding-top:.75rem;border-top:1px solid #eee"><h4 style="font-size:.9rem;color:#888;margin-bottom:.5rem">原始消息</h4>${m.original_title?'<p><strong>'+esc(m.original_title)+'</strong></p>':''}<p style="color:#666">${esc(m.original_body||'')}</p></div>`;
     }
-    openModal(`<div style="display:flex;gap:6px;margin-bottom:.75rem"><span class="tag">${esc(m.group_name||'-')}</span><span class="tag" style="background:${m.ai_processed?'#d4edda':'#f8d7da'};color:${m.ai_processed?'#155724':'#721c24'}">${m.ai_processed?'AI 处理':'原文透传'}</span><span style="color:#999;font-size:.82rem;margin-left:auto">${ts}</span></div>
+    const modelTagsDetail = m.model_used ? m.model_used.split(', ').map(p=>`<span class="tag" style="background:#f0f0f0;color:#555;font-family:monospace;font-size:.78rem">${esc(p.trim())}</span>`).join('') : '';
+    const readTag = m.is_read ? '<span class="tag" style="background:#d4edda;color:#155724;font-size:.75rem">已读</span>' : '<span class="tag" style="background:#ff4444;color:#fff;font-size:.75rem">未读</span>';
+    openModal(`<div style="display:flex;gap:6px;margin-bottom:.75rem;flex-wrap:wrap;align-items:center"><span class="tag">${esc(m.group_name||'-')}</span><span class="tag" style="background:${m.ai_processed?'#d4edda':'#f8d7da'};color:${m.ai_processed?'#155724':'#721c24'}">${m.ai_processed?'AI 处理':'原文透传'}</span>${modelTagsDetail}${readTag}<span style="color:#999;font-size:.82rem;margin-left:auto">${ts}</span></div>
       <h3 style="margin-bottom:.5rem">${esc(m.title||'(无标题)')}</h3>
       ${m.subtitle?'<p style="color:#666;margin-bottom:.5rem">'+esc(m.subtitle)+'</p>':''}
       <div style="line-height:1.6;white-space:pre-wrap">${esc(m.body||'')}</div>${paramsHtml}${origHtml}

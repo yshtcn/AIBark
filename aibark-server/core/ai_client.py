@@ -47,10 +47,13 @@ async def call_ai_model(
     config_dir: Optional[str] = None,
     history: Optional[list[dict]] = None,
     json_mode: bool = False,
-) -> str:
+) -> tuple[str, str]:
     """
     Call an AI model via OpenAI-compatible API.
     Supports fallback strategy: if first model fails, try next in group.
+
+    Returns:
+        (content, model_nickname): the response text and the nickname of the model used.
     """
     models_config = get_models_config(config_dir)
     model_groups = models_config.get("model_Group", {})
@@ -83,7 +86,7 @@ async def _call_with_fallback(
     user_message: str,
     history: Optional[list[dict]],
     json_mode: bool,
-) -> str:
+) -> tuple[str, str]:
     last_error = None
     for name in model_names:
         model_info = all_models.get(name)
@@ -107,10 +110,11 @@ async def _call_single_model(
     user_message: str,
     history: Optional[list[dict]],
     json_mode: bool,
-) -> str:
+) -> tuple[str, str]:
     url = model_info.get("url", "")
     api_key = model_info.get("API_key", "")
     model_name = model_info.get("model", "")
+    nickname = model_info.get("nickname", model_name)
     choices = model_info.get("choices", {})
 
     messages = [{"role": "system", "content": system_prompt}]
@@ -128,7 +132,7 @@ async def _call_single_model(
         "Authorization": f"Bearer {api_key}",
     }
 
-    logger.info("Calling model '%s' (%s)", model_info.get("nickname", ""), model_name)
+    logger.info("Calling model '%s' (%s)", nickname, model_name)
 
     async with httpx.AsyncClient(timeout=60.0) as client:
         resp = await client.post(url, json=payload, headers=headers)
@@ -136,4 +140,4 @@ async def _call_single_model(
         data = resp.json()
 
     content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-    return content
+    return content, nickname

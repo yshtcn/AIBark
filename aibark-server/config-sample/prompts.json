@@ -1,6 +1,6 @@
 {
   "router": {
-    "system_prompt": "你是一个消息分类路由器。根据消息内容，从可选分组中选择最合适的一个。只返回分组名称，不要返回任何其他内容。",
+    "system_prompt": "你是一个消息分类路由器。根据消息内容和可选分组的描述，选择最合适的分组。以 JSON 格式返回，必须包含字段：handler_group（系统处理分组名，必须是可选分组之一），bark_group（推送显示的分组名，若发送方指定了分组则保留其原名，否则与 handler_group 相同）。",
     "model_group": "default_group",
     "group_mapping": {
       "stock": "finance",

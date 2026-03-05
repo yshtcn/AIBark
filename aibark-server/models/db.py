@@ -78,6 +78,8 @@ class MessageDB:
                 "error_message": "TEXT NOT NULL DEFAULT ''",
                 "retry_count": "INTEGER NOT NULL DEFAULT 0",
                 "processing_context": "TEXT NOT NULL DEFAULT '{}'",
+                "is_read": "INTEGER NOT NULL DEFAULT 0",
+                "model_used": "TEXT NOT NULL DEFAULT ''",
             }
             for col_name, col_def in migrations.items():
                 if col_name not in columns:
@@ -88,6 +90,7 @@ class MessageDB:
             for idx_sql in [
                 "CREATE INDEX IF NOT EXISTS idx_messages_status ON messages(status)",
                 "CREATE INDEX IF NOT EXISTS idx_messages_push_status ON messages(push_status)",
+                "CREATE INDEX IF NOT EXISTS idx_messages_is_read ON messages(is_read)",
             ]:
                 conn.execute(idx_sql)
 
@@ -177,6 +180,7 @@ class MessageDB:
         ai_processed: bool,
         status: str = STATUS_COMPLETED,
         error_message: str = "",
+        model_used: str = "",
     ):
         now = time.time()
         with self._connect() as conn:
@@ -184,12 +188,12 @@ class MessageDB:
                 """UPDATE messages SET
                     group_name = ?, title = ?, subtitle = ?, body = ?,
                     bark_params = ?, ai_processed = ?,
-                    status = ?, error_message = ?, updated_at = ?
+                    status = ?, error_message = ?, model_used = ?, updated_at = ?
                    WHERE id = ?""",
                 (
                     group_name, title, subtitle, body,
                     bark_params, 1 if ai_processed else 0,
-                    status, error_message, now, msg_id,
+                    status, error_message, model_used, now, msg_id,
                 ),
             )
 
@@ -237,6 +241,15 @@ class MessageDB:
         with self._connect() as conn:
             cursor = conn.execute("DELETE FROM messages WHERE id = ?", (msg_id,))
             return cursor.rowcount > 0
+
+    def mark_as_read(self, msg_id: str):
+        """Mark a message as read (e.g. when the detail page is opened)."""
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE messages SET is_read = 1, updated_at = ? WHERE id = ?",
+                (now, msg_id),
+            )
 
     def recover_stuck_messages(self, timeout_seconds: float = 300):
         """Reset messages stuck in 'processing' for longer than timeout."""

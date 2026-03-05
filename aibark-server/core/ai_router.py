@@ -3,9 +3,11 @@ Step 1: Route message to a group.
 
 Priority:
 1. Message specifies group → if it exists in system, use directly
-2. Keyword match → fast path, no AI call
-3. AI routing → call AI to decide (also handles unknown specified groups)
+2. group_mapping → map client group name to system group name
+3. Keyword match → fast path, no AI call
+4. AI routing → call AI to decide (returns JSON with handler_group + bark_group)
 """
+import json
 import logging
 from typing import Optional
 
@@ -32,14 +34,15 @@ def route_message(
     config_dir: Optional[str] = None,
 ) -> dict:
     """
-    Synchronous routing logic (keyword match + specified group).
+    Synchronous routing logic (specified group → mapping → keyword match).
     Returns: {
         "handler_group": str,   # group to use for AI handler
         "bark_group": str,      # group to set in Bark push params
-        "source": str,          # "specified" | "keyword" | "pending_ai"
+        "source": str,          # "specified" | "mapped" | "keyword" | "pending_ai"
     }
     """
     groups = _get_groups(config_dir)
+    router_config = _get_router_config(config_dir)
 
     if specified_group:
         if specified_group in groups:
@@ -49,9 +52,23 @@ def route_message(
                 "source": "specified",
             }
 
+        # Check group_mapping: client may use different names than system groups
+        mapping = router_config.get("group_mapping", {})
+        mapped = mapping.get(specified_group)
+        if mapped and mapped in groups:
+            logger.info(
+                "Group '%s' mapped to system group '%s' via group_mapping",
+                specified_group, mapped,
+            )
+            return {
+                "handler_group": mapped,
+                "bark_group": specified_group,  # keep original name for Bark
+                "source": "mapped",
+            }
+
         # Unknown group name → let AI decide which system group to use
         logger.info(
-            "Group '%s' not in system, will use AI routing to find best match",
+            "Group '%s' not in system or mapping, will use AI routing",
             specified_group,
         )
         return {
@@ -83,16 +100,28 @@ async def route_message_ai(
     specified_group_hint: Optional[str] = None,
 ) -> dict:
     """
-    AI routing call. Used when:
+    AI routing call. Uses json_mode so the AI returns structured JSON.
+    Used when:
     - No keyword match and no specified group
-    - Specified group is not a known system group (AI decides best match)
-    Returns: {"handler_group": str, "bark_group": str, "source": "ai"}
+    - Specified group is not a known system group or in group_mapping
+
+    Returns: {
+        "handler_group": str,
+        "bark_group": str,
+        "source": "ai" | "ai_fallback",
+        "model_used": str,
+    }
     """
     groups = _get_groups(config_dir)
     router_config = _get_router_config(config_dir)
 
     if not groups:
-        return {"handler_group": "general", "bark_group": "general", "source": "ai_fallback"}
+        return {
+            "handler_group": "general",
+            "bark_group": specified_group_hint or "general",
+            "source": "ai_fallback",
+            "model_used": "",
+        }
 
     group_descriptions = []
     for gname, gconfig in groups.items():
@@ -101,9 +130,13 @@ async def route_message_ai(
 
     base_prompt = router_config.get("system_prompt", "")
     if not base_prompt:
-        base_prompt = "你是一个消息分类路由器。根据消息内容，从可选分组中选择最合适的一个。只返回分组名称。"
+        base_prompt = (
+            "你是一个消息分类路由器。根据消息内容，从可选分组中选择最合适的一个。"
+            "以 JSON 格式返回，包含字段：handler_group（系统处理分组名），"
+            "bark_group（推送显示分组名，若发送方指定了分组则保留原名）。"
+        )
 
-    system_prompt = base_prompt + "\n\n可选分组：\n" + "\n".join(group_descriptions)
+    system_prompt = base_prompt + "\n\n可选分组（名称：描述）：\n" + "\n".join(group_descriptions)
 
     user_message = ""
     if specified_group_hint:
@@ -122,32 +155,64 @@ async def route_message_ai(
     bark_group = specified_group_hint
 
     try:
-        result = await call_ai_model(
+        content, model_nickname = await call_ai_model(
             system_prompt=system_prompt,
             user_message=user_message,
             model_group=router_model_group,
             config_dir=config_dir,
+            json_mode=True,
         )
-        group_name = result.strip().strip("'\"").strip()
 
-        if group_name in groups:
-            logger.info("AI routed message to group: %s (hint: %s)", group_name, specified_group_hint)
+        route_data = _parse_route_response(content)
+        handler_group = route_data.get("handler_group", "").strip().strip("'\"")
+        ai_bark_group = route_data.get("bark_group", "").strip().strip("'\"")
+
+        if handler_group in groups:
+            logger.info(
+                "AI routed message to group: %s (hint: %s, model: %s)",
+                handler_group, specified_group_hint, model_nickname,
+            )
             return {
-                "handler_group": group_name,
-                "bark_group": bark_group or group_name,
+                "handler_group": handler_group,
+                "bark_group": bark_group or ai_bark_group or handler_group,
                 "source": "ai",
+                "model_used": model_nickname,
             }
 
-        logger.warning("AI returned unknown group '%s', using default", group_name)
+        logger.warning(
+            "AI returned unknown handler_group '%s' (raw: %s), using default",
+            handler_group, content[:200],
+        )
+        model_used = model_nickname
     except Exception as e:
         logger.exception("AI routing failed: %s", e)
+        model_used = ""
 
     default = _default_group(groups)
     return {
         "handler_group": default,
         "bark_group": bark_group or default,
         "source": "ai_fallback",
+        "model_used": model_used,
     }
+
+
+def _parse_route_response(content: str) -> dict:
+    """Parse AI JSON response for routing. Falls back gracefully."""
+    text = content.strip()
+    if text.startswith("```"):
+        lines = text.split("\n")
+        lines = [l for l in lines if not l.strip().startswith("```")]
+        text = "\n".join(lines).strip()
+    try:
+        result = json.loads(text)
+        if isinstance(result, dict):
+            return result
+    except json.JSONDecodeError:
+        pass
+    # If AI returned plain group name (backward compat)
+    logger.warning("AI router returned non-JSON, treating as group name: %s", text[:100])
+    return {"handler_group": text, "bark_group": text}
 
 
 def _match_by_keywords(title: str, body: str, groups: dict) -> Optional[str]:
