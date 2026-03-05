@@ -434,7 +434,7 @@ class MessageDB:
         params: list = [user_key]
 
         if since is not None:
-            query += " AND created_at > ?"
+            query += " AND updated_at > ?"
             params.append(since)
         if group_name:
             query += " AND group_name = ?"
