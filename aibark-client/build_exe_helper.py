@@ -32,8 +32,8 @@ def build():
 
     pyinstaller_args = [
         '--onefile',
+        '--noconsole',
         '--name', 'aibark',
-        '--add-data', 'config/client.json;config',
         '--hidden-import', 'PySide6.QtWidgets',
         '--hidden-import', 'PySide6.QtCore',
         '--hidden-import', 'PySide6.QtGui',
@@ -47,7 +47,6 @@ def build():
         '--hidden-import', 'anyio._backends',
         '--hidden-import', 'anyio._backends._asyncio',
         '--collect-all', 'PySide6',
-        '--console',
     ]
 
     pyinstaller_args.append('main.py')
@@ -64,11 +63,6 @@ def build():
         return result.returncode
 
     print()
-    print("[info] Copying config files to dist/...")
-    os.makedirs('dist/config', exist_ok=True)
-    if os.path.exists('config/client.json'):
-        shutil.copy2('config/client.json', 'dist/config/')
-
     exe_name = 'aibark.exe' if sys.platform == 'win32' else 'aibark'
     exe_path = os.path.join('dist', exe_name)
     if os.path.exists(exe_path):
@@ -82,18 +76,12 @@ def build():
         print(f"  Size:   {size_mb:.1f} MB")
         print()
         print("  Usage:")
-        print("    GUI mode:")
-        print("      1. Copy dist/ folder to target directory")
-        print("      2. Edit config/client.json (set server_url and user_key)")
-        print("      3. Run aibark.exe (starts in system tray)")
+        print("    1. Run aibark.exe")
+        print("    2. On first launch, the setup dialog will guide you to")
+        print("       configure server_url and user_key")
+        print("    3. App starts in system tray after setup")
         print()
-        print("    CLI mode:")
-        print("      aibark.exe sync              # Incremental sync")
-        print("      aibark.exe sync --full       # Full sync")
-        print("      aibark.exe list              # List recent messages")
-        print("      aibark.exe list -g alerts    # List by group")
-        print("      aibark.exe groups            # List all groups")
-        print()
+        print("  Config stored at: %APPDATA%\\.aibark\\client.json")
         print("=" * 60)
     else:
         print("[ERROR] Output file not found, build may have failed")

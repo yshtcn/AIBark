@@ -5,9 +5,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[
-        ('config/client.json', 'config'),
-    ],
+    datas=[],
     hiddenimports=[
         'PySide6.QtWidgets',
         'PySide6.QtCore',
