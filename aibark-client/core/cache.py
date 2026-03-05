@@ -1,3 +1,4 @@
+import sys
 import sqlite3
 import time
 from pathlib import Path
@@ -5,7 +6,13 @@ from contextlib import contextmanager
 from typing import Optional
 
 
-DEFAULT_CACHE_DIR = Path.home() / ".aibark"
+def _default_cache_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent / "data"
+    return Path.home() / ".aibark"
+
+
+DEFAULT_CACHE_DIR = _default_cache_dir()
 
 
 class LocalCache:

@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Optional
 
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import Qt, QThread, Signal as QtSignal, Slot, QObject
+from PySide6.QtCore import Qt, QThread, Signal as QtSignal, Slot, QObject, QMetaObject
 
 from core.cache import LocalCache
 from core.sync import SyncService
@@ -40,10 +40,16 @@ LONG_POLL_TIMEOUT = 300
 RETRY_DELAY = 10
 
 
+def _app_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent
+    return Path.cwd()
+
+
 def load_config() -> dict:
     config_paths = [
-        Path.cwd() / "config" / "client.json",
-        Path.cwd() / "client.json",
+        _app_dir() / "config" / "client.json",
+        _app_dir() / "client.json",
         Path.home() / ".aibark" / "client.json",
     ]
     for p in config_paths:
@@ -214,10 +220,13 @@ class SyncController(QObject):
         pair = (thread, worker)
         self._active_pairs.append(pair)
 
-        worker.finished.connect(self._on_sync_finished)
-        worker.error.connect(self._on_sync_error)
+        worker.finished.connect(self._on_sync_finished, Qt.ConnectionType.QueuedConnection)
+        worker.error.connect(self._on_sync_error, Qt.ConnectionType.QueuedConnection)
         thread.started.connect(worker.run)
-        thread.finished.connect(lambda: self._on_thread_done(pair, thread))
+        thread.finished.connect(
+            lambda: self._on_thread_done(pair, thread),
+            Qt.ConnectionType.QueuedConnection,
+        )
 
         thread.start()
 
@@ -244,19 +253,11 @@ class SyncController(QObject):
         total_unread = sum(g.get("unread_count", 0) for g in all_groups)
         self._tray.set_unread_count(total_unread)
 
-        sender = self.sender()
-        if sender and isinstance(sender, SyncWorker):
-            sender.thread().quit()
-
     @Slot(str)
     def _on_sync_error(self, err):
         self._sync_running = False
         logger.error("Sync error: %s", err)
         self._window.set_sync_status(f"同步失败: {err[:40]}")
-
-        sender = self.sender()
-        if sender and isinstance(sender, SyncWorker):
-            sender.thread().quit()
 
     def _on_thread_done(self, pair, thread):
         if pair in self._active_pairs:
@@ -272,9 +273,15 @@ class SyncController(QObject):
         worker.moveToThread(thread)
         pair = (thread, worker)
         self._mark_read_pairs.append(pair)
-        worker.finished.connect(lambda ok: self._on_mark_read_done(ok, msg_id=msg_id, all_read=False))
+        worker.finished.connect(
+            lambda ok: self._on_mark_read_done(ok, msg_id=msg_id, all_read=False),
+            Qt.ConnectionType.QueuedConnection,
+        )
         thread.started.connect(worker.run)
-        thread.finished.connect(lambda: self._on_mark_read_thread_done(pair, thread))
+        thread.finished.connect(
+            lambda: self._on_mark_read_thread_done(pair, thread),
+            Qt.ConnectionType.QueuedConnection,
+        )
         thread.start()
 
     @Slot()
@@ -284,9 +291,15 @@ class SyncController(QObject):
         worker.moveToThread(thread)
         pair = (thread, worker)
         self._mark_read_pairs.append(pair)
-        worker.finished.connect(lambda ok: self._on_mark_read_done(ok, all_read=True))
+        worker.finished.connect(
+            lambda ok: self._on_mark_read_done(ok, all_read=True),
+            Qt.ConnectionType.QueuedConnection,
+        )
         thread.started.connect(worker.run)
-        thread.finished.connect(lambda: self._on_mark_read_thread_done(pair, thread))
+        thread.finished.connect(
+            lambda: self._on_mark_read_thread_done(pair, thread),
+            Qt.ConnectionType.QueuedConnection,
+        )
         thread.start()
 
     def _on_mark_read_done(self, ok: bool, msg_id: Optional[str] = None, all_read: bool = False):
@@ -299,9 +312,6 @@ class SyncController(QObject):
             all_groups = self._cache.get_all_groups()
             total_unread = sum(g.get("unread_count", 0) for g in all_groups)
             self._tray.set_unread_count(total_unread)
-        sender = self.sender()
-        if sender and isinstance(sender, MarkReadWorker):
-            sender.thread().quit()
 
     def _on_mark_read_thread_done(self, pair, thread):
         if pair in self._mark_read_pairs:
