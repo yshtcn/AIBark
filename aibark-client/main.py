@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Optional
 
 from PySide6.QtWidgets import QApplication
-from PySide6.QtCore import Qt, QThread, Signal as QtSignal, Slot, QObject, QMetaObject
+from PySide6.QtCore import Qt, QThread, Signal as QtSignal, Slot, QObject
 
 from core.cache import LocalCache
 from core.sync import SyncService
@@ -59,9 +59,13 @@ def load_config() -> dict:
     return {}
 
 
+# ── Background workers (QObject-based, run in QThread) ──
+
+
 class SyncWorker(QObject):
-    finished = QtSignal(list)
-    error = QtSignal(str)
+    """Runs incremental or full sync in a background thread."""
+    sync_done = QtSignal(list)
+    sync_error = QtSignal(str)
 
     def __init__(self, sync_service: SyncService, full: bool = False):
         super().__init__()
@@ -76,39 +80,32 @@ class SyncWorker(QObject):
                 msgs = loop.run_until_complete(self._sync_service.sync_full())
             else:
                 msgs = loop.run_until_complete(self._sync_service.sync_incremental())
-            self.finished.emit(msgs)
+            self.sync_done.emit(msgs)
         except Exception as e:
             logger.exception("Sync error: %s", e)
-            self.error.emit(str(e))
+            self.sync_error.emit(str(e))
         finally:
             loop.close()
 
 
-class MarkReadWorker(QObject):
-    finished = QtSignal(bool)
+class FireAndForgetWorker(QObject):
+    """Runs an async coroutine in background, no result needed."""
+    done = QtSignal()
 
-    def __init__(self, sync_service: SyncService, msg_id: Optional[str] = None, all_read: bool = False):
+    def __init__(self, coro_fn):
         super().__init__()
-        self._sync_service = sync_service
-        self._msg_id = msg_id
-        self._all_read = all_read
+        self._coro_fn = coro_fn
 
     @Slot()
     def run(self):
         loop = asyncio.new_event_loop()
         try:
-            if self._all_read:
-                ok = loop.run_until_complete(self._sync_service.mark_all_read())
-            elif self._msg_id:
-                ok = loop.run_until_complete(self._sync_service.mark_read(self._msg_id))
-            else:
-                ok = True
-            self.finished.emit(ok)
+            loop.run_until_complete(self._coro_fn())
         except Exception as e:
-            logger.exception("Mark read error: %s", e)
-            self.finished.emit(False)
+            logger.warning("Background task error: %s", e)
         finally:
             loop.close()
+            self.done.emit()
 
 
 class LongPollWorker(QObject):
@@ -176,12 +173,10 @@ class LongPollWorker(QObject):
                 self._loop.call_soon_threadsafe(task.cancel)
 
 
+# ── Controller: all slots run in the main thread ──
+
+
 class SyncController(QObject):
-    """
-    Mediator between worker threads and UI.
-    Lives in the main thread — all slots execute in the main thread
-    because Qt auto-detects QueuedConnection for cross-thread QObject signals.
-    """
 
     def __init__(self, sync_service: SyncService, cache: LocalCache,
                  window: MainWindow, tray: SystemTray):
@@ -191,8 +186,9 @@ class SyncController(QObject):
         self._window = window
         self._tray = tray
         self._sync_running = False
-        self._active_pairs: list[tuple[QThread, SyncWorker]] = []
-        self._mark_read_pairs: list[tuple[QThread, MarkReadWorker]] = []
+        self._bg_threads: list[QThread] = []
+
+    # ── Sync ──
 
     @Slot()
     def do_sync(self):
@@ -202,41 +198,28 @@ class SyncController(QObject):
     def do_full_sync(self):
         self._start_sync(full=True)
 
-    @Slot(bool)
-    def set_connection_status(self, connected: bool):
-        self._window.set_connection_status(connected)
-
     def _start_sync(self, full: bool):
         if self._sync_running:
             logger.debug("Sync already in progress, skipping")
             return
         self._sync_running = True
         self._window.set_sync_status("同步中...")
-
-        thread = QThread()
-        worker = SyncWorker(self._sync_service, full=full)
-        worker.moveToThread(thread)
-
-        pair = (thread, worker)
-        self._active_pairs.append(pair)
-
-        worker.finished.connect(self._on_sync_finished, Qt.ConnectionType.QueuedConnection)
-        worker.error.connect(self._on_sync_error, Qt.ConnectionType.QueuedConnection)
-        thread.started.connect(worker.run)
-        thread.finished.connect(
-            lambda: self._on_thread_done(pair, thread),
-            Qt.ConnectionType.QueuedConnection,
+        self._run_in_background(
+            SyncWorker(self._sync_service, full=full),
+            on_done=self._on_sync_done,
         )
 
-        thread.start()
-
-    @Slot(list)
-    def _on_sync_finished(self, msgs):
+    def _on_sync_done(self, worker: QObject):
         self._sync_running = False
+        if isinstance(worker, SyncWorker):
+            pass
         self._window.refresh_groups()
         now = datetime.now().strftime("%H:%M:%S")
         self._window.update_sync_time(now)
+        self._update_tray_badge()
 
+    def _on_sync_finished_with_msgs(self, msgs: list):
+        """Called via signal when sync completes with message data."""
         if msgs:
             completed = [m for m in msgs if m.get("status", "completed") == "completed"]
             if completed:
@@ -249,74 +232,73 @@ class SyncController(QObject):
                 self._tray.show_notification("AIBark", summary)
                 QApplication.alert(self._window, 0)
 
-        all_groups = self._cache.get_all_groups()
-        total_unread = sum(g.get("unread_count", 0) for g in all_groups)
-        self._tray.set_unread_count(total_unread)
-
     @Slot(str)
     def _on_sync_error(self, err):
         self._sync_running = False
         logger.error("Sync error: %s", err)
         self._window.set_sync_status(f"同步失败: {err[:40]}")
 
-    def _on_thread_done(self, pair, thread):
-        if pair in self._active_pairs:
-            self._active_pairs.remove(pair)
-        thread.deleteLater()
+    @Slot(bool)
+    def set_connection_status(self, connected: bool):
+        self._window.set_connection_status(connected)
+
+    # ── Read marking (local-first, then background notify server) ──
 
     @Slot(str)
-    def request_mark_read(self, msg_id: str):
+    def mark_read(self, msg_id: str):
+        """Mark one message read: local immediate, then notify server."""
         if not msg_id:
             return
-        thread = QThread()
-        worker = MarkReadWorker(self._sync_service, msg_id=msg_id)
-        worker.moveToThread(thread)
-        pair = (thread, worker)
-        self._mark_read_pairs.append(pair)
-        worker.finished.connect(
-            lambda ok: self._on_mark_read_done(ok, msg_id=msg_id, all_read=False),
-            Qt.ConnectionType.QueuedConnection,
-        )
-        thread.started.connect(worker.run)
-        thread.finished.connect(
-            lambda: self._on_mark_read_thread_done(pair, thread),
-            Qt.ConnectionType.QueuedConnection,
-        )
-        thread.start()
+        self._cache.mark_read(msg_id)
+        self._window.refresh_groups()
+        self._update_tray_badge()
+        self._notify_server_read(msg_id=msg_id)
 
     @Slot()
-    def request_mark_all_read(self):
+    def mark_all_read(self):
+        """Mark all messages read: local immediate, then notify server."""
+        self._cache.mark_all_read()
+        self._window.refresh_groups()
+        self._update_tray_badge()
+        self._notify_server_read(all_read=True)
+
+    def _notify_server_read(self, msg_id: Optional[str] = None, all_read: bool = False):
+        """Fire-and-forget background HTTP to tell server about read state."""
+        async def _do():
+            await self._sync_service.notify_read(msg_id=msg_id, all_read=all_read)
+        worker = FireAndForgetWorker(_do)
+        self._run_in_background(worker)
+
+    # ── Helpers ──
+
+    def _update_tray_badge(self):
+        all_groups = self._cache.get_all_groups()
+        total_unread = sum(g.get("unread_count", 0) for g in all_groups)
+        self._tray.set_unread_count(total_unread)
+
+    def _run_in_background(self, worker: QObject, on_done=None):
+        """Start worker in a new QThread. Thread self-cleans on finish."""
         thread = QThread()
-        worker = MarkReadWorker(self._sync_service, all_read=True)
         worker.moveToThread(thread)
-        pair = (thread, worker)
-        self._mark_read_pairs.append(pair)
-        worker.finished.connect(
-            lambda ok: self._on_mark_read_done(ok, all_read=True),
-            Qt.ConnectionType.QueuedConnection,
-        )
+        self._bg_threads.append(thread)
+
+        if isinstance(worker, SyncWorker):
+            worker.sync_done.connect(self._on_sync_finished_with_msgs)
+            worker.sync_error.connect(self._on_sync_error)
+
+        def _cleanup():
+            if on_done:
+                on_done(worker)
+            if thread in self._bg_threads:
+                self._bg_threads.remove(thread)
+            thread.deleteLater()
+
         thread.started.connect(worker.run)
-        thread.finished.connect(
-            lambda: self._on_mark_read_thread_done(pair, thread),
-            Qt.ConnectionType.QueuedConnection,
-        )
+        thread.finished.connect(_cleanup)
         thread.start()
 
-    def _on_mark_read_done(self, ok: bool, msg_id: Optional[str] = None, all_read: bool = False):
-        if ok:
-            if all_read:
-                self._cache.mark_all_read()
-            elif msg_id:
-                self._cache.mark_read(msg_id)
-            self._window.refresh_groups()
-            all_groups = self._cache.get_all_groups()
-            total_unread = sum(g.get("unread_count", 0) for g in all_groups)
-            self._tray.set_unread_count(total_unread)
 
-    def _on_mark_read_thread_done(self, pair, thread):
-        if pair in self._mark_read_pairs:
-            self._mark_read_pairs.remove(pair)
-        thread.deleteLater()
+# ── GUI entry point ──
 
 
 def run_gui():
@@ -379,8 +361,8 @@ def run_gui():
     tray.signals.quit_requested.connect(quit_app)
     window.sync_requested.connect(controller.do_sync)
     window.full_sync_requested.connect(controller.do_full_sync)
-    window.mark_read_requested.connect(controller.request_mark_read)
-    window.mark_all_read_requested.connect(controller.request_mark_all_read)
+    window.mark_read_requested.connect(controller.mark_read)
+    window.mark_all_read_requested.connect(controller.mark_all_read)
 
     window.refresh_groups()
     controller.do_sync()

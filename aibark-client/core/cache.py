@@ -88,6 +88,7 @@ class LocalCache:
     def upsert_messages(self, messages: list[dict]):
         with self._connect() as conn:
             for msg in messages:
+                server_read = 1 if msg.get("is_read") else 0
                 conn.execute(
                     """INSERT OR REPLACE INTO messages
                        (id, user_key, group_name, title, subtitle, body,
@@ -95,7 +96,7 @@ class LocalCache:
                         status, push_status, ai_processed,
                         created_at, server_url, is_read)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                               COALESCE((SELECT is_read FROM messages WHERE id = ?), 0))""",
+                               MAX(COALESCE((SELECT is_read FROM messages WHERE id = ?), 0), ?))""",
                     (
                         msg["id"], msg.get("user_key", ""), msg.get("group_name", ""),
                         msg.get("title", ""), msg.get("subtitle", ""),
@@ -104,7 +105,7 @@ class LocalCache:
                         msg.get("status", "completed"), msg.get("push_status", "sent"),
                         1 if msg.get("ai_processed", True) else 0,
                         msg.get("created_at", 0),
-                        msg.get("server_url", ""), msg["id"],
+                        msg.get("server_url", ""), msg["id"], server_read,
                     ),
                 )
 

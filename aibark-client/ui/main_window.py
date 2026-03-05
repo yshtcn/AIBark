@@ -342,9 +342,8 @@ class MainWindow(QMainWindow):
             msg_id = msg.get("id", "")
             if self.server_url and msg_id:
                 webbrowser.open(f"{self.server_url}/message/{msg_id}")
-            self.cache.mark_read(msg_id)
-            self.mark_read_requested.emit(msg_id)
-            self.refresh_groups()
+            if msg_id:
+                self.mark_read_requested.emit(msg_id)
 
     def _on_tab_context_menu(self, pos):
         idx = self.tabs.tabBar().tabAt(pos)

@@ -23,7 +23,7 @@ class SyncService:
         self.on_new_messages = on_new_messages
 
     async def sync_incremental(self) -> list[dict]:
-        """Pull new messages since last sync, including pending ones."""
+        """Pull new/updated messages since last sync, including pending ones."""
         since = self.cache.get_last_sync_time(self.user_key)
         messages = await self._fetch_messages(since=since, include_pending=True)
 
@@ -97,46 +97,19 @@ class SyncService:
             logger.exception("Fetch groups failed: %s", e)
             return []
 
-    async def mark_read(self, msg_id: str) -> bool:
-        """Mark one message as read on server. Returns True on success."""
+    async def notify_read(self, msg_id: Optional[str] = None, all_read: bool = False):
+        """Fire-and-forget: tell server about read state. No return value needed."""
         url = f"{self.server_url}/sync/read"
         params = {"user_key": self.user_key}
+        body: dict = {}
+        if all_read:
+            body = {"all": True}
+        elif msg_id:
+            body = {"msg_id": msg_id}
+        else:
+            return
         try:
             async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(
-                    url, params=params, json={"msg_id": msg_id}
-                )
-                return resp.status_code == 200 and (resp.json() or {}).get("code") == 200
+                await client.post(url, params=params, json=body)
         except Exception as e:
-            logger.exception("Mark read failed: %s", e)
-            return False
-
-    async def mark_read_batch(self, msg_ids: list[str]) -> bool:
-        """Mark multiple messages as read on server."""
-        if not msg_ids:
-            return True
-        url = f"{self.server_url}/sync/read"
-        params = {"user_key": self.user_key}
-        try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.post(
-                    url, params=params, json={"msg_ids": msg_ids}
-                )
-                return resp.status_code == 200 and (resp.json() or {}).get("code") == 200
-        except Exception as e:
-            logger.exception("Mark read batch failed: %s", e)
-            return False
-
-    async def mark_all_read(self) -> bool:
-        """Mark all messages as read on server."""
-        url = f"{self.server_url}/sync/read"
-        params = {"user_key": self.user_key}
-        try:
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                resp = await client.post(
-                    url, params=params, json={"all": True}
-                )
-                return resp.status_code == 200 and (resp.json() or {}).get("code") == 200
-        except Exception as e:
-            logger.exception("Mark all read failed: %s", e)
-            return False
+            logger.warning("notify_read failed (non-critical): %s", e)
