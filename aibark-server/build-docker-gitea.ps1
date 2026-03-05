@@ -128,7 +128,8 @@ try {
     # Login to Gitea container registry
     if (-not $NoLogin.IsPresent) {
         Write-Host "Logging in to Gitea container registry..." -ForegroundColor Cyan
-        $loginResult = $GiteaPassword | docker login $GiteaServer -u $GiteaUsername --password-stdin 2>&1
+        # Use -p instead of --password-stdin to avoid encoding issues in Windows UTF-8 environments
+        $loginResult = docker login $GiteaServer -u $GiteaUsername -p $GiteaPassword 2>&1
         
         if ($LASTEXITCODE -ne 0) {
             Write-Host "Login failed: $loginResult" -ForegroundColor Red

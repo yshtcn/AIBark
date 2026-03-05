@@ -122,7 +122,8 @@ try {
     # Login to Docker Hub
     if (-not $NoLogin.IsPresent) {
         Write-Host "Logging in to Docker Hub..." -ForegroundColor Cyan
-        $loginResult = $DockerPassword | docker login -u $DockerUsername --password-stdin 2>&1
+        # Use -p instead of --password-stdin to avoid encoding issues in Windows UTF-8 environments
+        $loginResult = docker login -u $DockerUsername -p $DockerPassword 2>&1
 
         if ($LASTEXITCODE -ne 0) {
             Write-Host "Login failed: $loginResult" -ForegroundColor Red
