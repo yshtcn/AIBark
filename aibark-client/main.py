@@ -284,7 +284,11 @@ class SyncController(QObject):
 
         if isinstance(worker, SyncWorker):
             worker.sync_done.connect(self._on_sync_finished_with_msgs)
+            worker.sync_done.connect(lambda _: thread.quit())
             worker.sync_error.connect(self._on_sync_error)
+            worker.sync_error.connect(lambda _: thread.quit())
+        elif isinstance(worker, FireAndForgetWorker):
+            worker.done.connect(thread.quit)
 
         def _cleanup():
             if on_done:
