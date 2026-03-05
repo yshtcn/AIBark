@@ -153,6 +153,31 @@ async def route_message_ai(
         models_config = get_models_config(config_dir)
         router_model_group = models_config.get("default_Router")
 
+    # ── Validate model group exists before making any AI call ──
+    if router_model_group:
+        models_config_check = get_models_config(config_dir)
+        model_groups_check = models_config_check.get("model_Group", {})
+        if router_model_group not in model_groups_check:
+            available = list(model_groups_check.keys())
+            logger.error(
+                "Router model group '%s' not found in model_Group config (available: %s). "
+                "Falling back to default group immediately — no AI routing.",
+                router_model_group, available,
+            )
+            default = _default_group(groups)
+            return {
+                "handler_group": default,
+                "bark_group": specified_group_hint or default,
+                "source": "ai_fallback",
+                "model_used": "",
+                "_debug": {
+                    "error": (
+                        f"router_model_group '{router_model_group}' 在 model_Group 配置中不存在，"
+                        f"可用组: {available}。已跳过路由 AI，直接使用默认分组 '{default}'。"
+                    )
+                },
+            }
+
     bark_group_hint = specified_group_hint
 
     try:

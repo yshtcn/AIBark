@@ -58,25 +58,21 @@ async def call_ai_model(
             group_name=model_group,
         )
 
-    # model_group is set but not found in model_Group config
+    # model_group is set but not found — fail immediately with a clear message
     if model_group:
-        logger.warning(
-            "Model group '%s' not found in model_Group config (available: %s). "
-            "Will try all configured models as fallback.",
-            model_group, list(model_groups.keys()),
+        available = list(model_groups.keys())
+        raise ValueError(
+            f"Model group '{model_group}' not found in model_Group config. "
+            f"Available groups: {available}. "
+            f"Check models.json and make sure the group name matches exactly (case-sensitive)."
         )
-        all_model_names = list(all_models.keys())
-        if all_model_names:
-            return await _call_with_fallback(
-                all_model_names, all_models, system_prompt, user_message, history, json_mode,
-                group_name=f"(fallback:{model_group})",
-            )
 
-    # No group specified and no models found — last resort: first available model
+    # No group specified — use first available model
     if not all_models:
-        raise ValueError("No models configured")
+        raise ValueError("No models configured at all")
     first_name = next(iter(all_models))
     model_info = {**all_models[first_name], "nickname": first_name}
+    logger.warning("No model_group specified, using first available model: '%s'", first_name)
     return await _call_single_model(model_info, system_prompt, user_message, history, json_mode)
 
 

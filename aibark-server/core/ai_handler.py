@@ -133,6 +133,26 @@ async def handle_message(
         result["_debug"] = {"note": f"分组 '{handler_group}' 设置为 direct，跳过 Handler AI，原文直发"}
         return result
 
+    # ── Validate model group exists before making any AI call ──
+    if handler_model_group:
+        models_config = get_models_config(config_dir)
+        model_groups = models_config.get("model_Group", {})
+        if handler_model_group not in model_groups:
+            available = list(model_groups.keys())
+            logger.error(
+                "Handler model group '%s' not found in model_Group config (available: %s). "
+                "Falling back to direct push for group '%s'.",
+                handler_model_group, available, handler_group,
+            )
+            result = _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False, "")
+            result["_debug"] = {
+                "error": (
+                    f"handler_model_group '{handler_model_group}' 在 model_Group 配置中不存在，"
+                    f"可用组: {available}。已跳过 AI，原文直发。"
+                )
+            }
+            return result
+
     if not handler_prompt:
         logger.warning("No handler_prompt for group '%s', returning raw content", handler_group)
         result = _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False, "")
