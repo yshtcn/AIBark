@@ -895,6 +895,7 @@ async function loadMessages() {
           <div style="margin-top:6px;display:flex;gap:4px;justify-content:flex-end" onclick="event.stopPropagation()">
             <button class="btn-sm" onclick="resendMsg('${mid}')" title="重新处理并推送">重发</button>
             <button class="btn-sm" onclick="showEditMsg('${mid}')" title="编辑后重新处理">编辑</button>
+            <button class="btn-sm" onclick="recallMsg('${mid}')" title="从 Bark 通知中心召回">召回</button>
             <button class="btn-sm danger" onclick="deleteMsgRecord('${mid}')" title="删除记录">删除</button>
           </div>
         </div>
@@ -907,6 +908,13 @@ async function resendMsg(msgId) {
   const r = await fetch(API+'/queue/retry/'+msgId,{method:'POST',headers:{'Authorization':'Bearer '+TOKEN}});
   const d = await r.json();
   toast(d.message||'已加入重发队列'); loadMessages();
+}
+async function recallMsg(msgId) {
+  if (!confirm('确定从 Bark 通知中心召回此条推送？')) return;
+  const r = await fetch(API+'/queue/recall/'+msgId,{method:'POST',headers:{'Authorization':'Bearer '+TOKEN}});
+  const d = await r.json();
+  toast(d.message||(d.code===200?'已召回':'召回失败'), d.code!==200);
+  if (d.code===200) loadMessages();
 }
 async function deleteMsgRecord(msgId) {
   if (!confirm('确定删除此消息记录？此操作不可恢复。')) return;
@@ -949,10 +957,12 @@ function showEditMsg(msgId) {
   fetch('/message/'+msgId,{headers:{'Accept':'application/json'}}).then(r=>r.json()).then(data=>{
     if (data.code!==200) { toast('消息不存在',true); return; }
     const m = data.data;
+    const hasBarkId = !!(m.bark_message_id);
     openModal(`<h3>编辑消息</h3>
       <div class="form-row"><label>标题</label><input type="text" id="em2-title" value="${esc(m.original_title||m.title||'')}"></div>
       <div class="form-row"><label>内容</label><textarea id="em2-body" rows="5">${esc(m.original_body||m.body||'')}</textarea></div>
       <div class="form-row"><label>分组名</label><input type="text" id="em2-group" value="${esc(m.group_name||'')}" placeholder="留空自动路由"></div>
+      ${hasBarkId ? '<div class="form-row"><label></label><label><input type="checkbox" id="em2-update-to-bark"> 更新到 Bark（使用已保存的 Bark ID）</label></div>' : ''}
       <div class="modal-actions">
         <button class="btn-secondary" onclick="closeModal()">取消</button>
         <button class="btn-warning" onclick="doEditMsg('${esc(msgId)}','skip')">修改后直接推送</button>
@@ -961,11 +971,13 @@ function showEditMsg(msgId) {
   }).catch(()=>toast('加载失败',true));
 }
 async function doEditMsg(msgId, action) {
+  const eb = document.getElementById('em2-update-to-bark');
   const body = {
     title: document.getElementById('em2-title').value.trim(),
     body: document.getElementById('em2-body').value.trim(),
     group_name: document.getElementById('em2-group').value.trim() || undefined,
     action: action,
+    update_to_bark: !!(eb && eb.checked),
   };
   const r = await fetch(API+'/queue/edit/'+msgId,{method:'POST',headers:{'Authorization':'Bearer '+TOKEN,'Content-Type':'application/json'},body:JSON.stringify(body)});
   const d = await r.json();

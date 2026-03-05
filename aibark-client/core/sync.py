@@ -1,3 +1,4 @@
+import asyncio
 import time
 import logging
 from typing import Optional, Callable
@@ -23,9 +24,20 @@ class SyncService:
         self.on_new_messages = on_new_messages
 
     async def sync_incremental(self) -> list[dict]:
-        """Pull new messages since last sync, including pending ones."""
+        """Hybrid sync: incremental (since last sync) + recent head refresh."""
         since = self.cache.get_last_sync_time(self.user_key)
-        messages = await self._fetch_messages(since=since, include_pending=True)
+
+        incremental, recent = await asyncio.gather(
+            self._fetch_messages(since=since, include_pending=True),
+            self._fetch_messages(since=None, limit=20, include_pending=True),
+        )
+
+        merged: dict[str, dict] = {}
+        for m in recent:
+            merged[m["id"]] = m
+        for m in incremental:
+            merged[m["id"]] = m
+        messages = list(merged.values())
 
         if messages:
             self.cache.upsert_messages(messages)
@@ -34,7 +46,8 @@ class SyncService:
 
             completed = [m for m in messages if m.get("status", "completed") == "completed"]
             pending = [m for m in messages if m.get("status") in ("pending", "processing")]
-            logger.info("Incremental sync: %d completed, %d pending", len(completed), len(pending))
+            logger.info("Incremental sync: %d msgs (%d completed, %d pending)",
+                        len(messages), len(completed), len(pending))
 
             if self.on_new_messages and completed:
                 self.on_new_messages(completed)
@@ -96,3 +109,20 @@ class SyncService:
         except Exception as e:
             logger.exception("Fetch groups failed: %s", e)
             return []
+
+    async def notify_read(self, msg_id: Optional[str] = None, all_read: bool = False):
+        """Fire-and-forget: tell server about read state. No return value needed."""
+        url = f"{self.server_url}/sync/read"
+        params = {"user_key": self.user_key}
+        body: dict = {}
+        if all_read:
+            body = {"all": True}
+        elif msg_id:
+            body = {"msg_id": msg_id}
+        else:
+            return
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                await client.post(url, params=params, json=body)
+        except Exception as e:
+            logger.warning("notify_read failed (non-critical): %s", e)

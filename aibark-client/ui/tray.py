@@ -13,6 +13,7 @@ class TraySignals(QObject):
     sync_requested = Signal()
     full_sync_requested = Signal()
     quit_requested = Signal()
+    notification_clicked = Signal()
 
 
 class SystemTray:
@@ -30,6 +31,7 @@ class SystemTray:
 
         self.tray.setToolTip("AIBark")
         self.tray.activated.connect(self._on_activated)
+        self.tray.messageClicked.connect(self.signals.notification_clicked.emit)
 
         self._build_menu()
         self.tray.show()

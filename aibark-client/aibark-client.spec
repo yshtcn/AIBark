@@ -5,9 +5,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[
-        ('config/client.json', 'config'),
-    ],
+    datas=[],
     hiddenimports=[
         'PySide6.QtWidgets',
         'PySide6.QtCore',
@@ -36,7 +34,7 @@ exe = EXE(
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=True,  # True to support CLI mode
+    console=False,  # GUI only; no console window when running exe
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,

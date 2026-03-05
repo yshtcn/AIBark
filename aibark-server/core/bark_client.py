@@ -8,6 +8,17 @@ logger = logging.getLogger(__name__)
 DEFAULT_TIMEOUT = 30.0
 
 
+def _parse_bark_message_id(data: dict) -> Optional[str]:
+    """Extract Bark message ID from server response (data.messageId or messageId)."""
+    if not data or not isinstance(data, dict):
+        return None
+    inner = data.get("data") if isinstance(data.get("data"), dict) else {}
+    out = inner.get("messageId") or data.get("messageId")
+    if out is not None:
+        out = str(out).strip() or None
+    return out if out else None
+
+
 async def forward_to_bark(
     bark_server: str,
     device_keys: list[str],
@@ -58,7 +69,13 @@ async def _push_batch(
                 headers={"Content-Type": "application/json; charset=utf-8"},
             )
             data = resp.json()
-            return {"success": resp.status_code == 200, "response": data, "device_keys": device_keys}
+            bid = _parse_bark_message_id(data) if isinstance(data, dict) else None
+            return {
+                "success": resp.status_code == 200,
+                "response": data,
+                "device_keys": device_keys,
+                "bark_message_id": bid,
+            }
     except Exception as e:
         logger.exception("Batch push failed: %s", e)
         return {"success": False, "error": str(e), "device_keys": device_keys}
@@ -82,7 +99,13 @@ async def _push_single(
                 headers={"Content-Type": "application/json; charset=utf-8"},
             )
             data = resp.json()
-            return {"success": resp.status_code == 200, "response": data, "device_key": device_key}
+            bid = _parse_bark_message_id(data) if isinstance(data, dict) else None
+            return {
+                "success": resp.status_code == 200,
+                "response": data,
+                "device_key": device_key,
+                "bark_message_id": bid,
+            }
     except Exception as e:
         logger.exception("Single push failed to %s: %s", device_key, e)
         return {"success": False, "error": str(e), "device_key": device_key}

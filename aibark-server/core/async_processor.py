@@ -329,6 +329,10 @@ class AsyncProcessor:
             )
             return
 
+        is_new_push = "id" not in push_params
+        if is_new_push:
+            push_params["id"] = msg_id
+
         try:
             total_keys = sum(len(keys) for keys in server_targets.values())
             results = await forward_to_bark_multi(server_targets, push_params)
@@ -344,14 +348,16 @@ class AsyncProcessor:
                 self.db.update_message_status(msg_id, push_status=PUSH_SENT)
                 logger.info("Pushed message %s to %d devices across %d servers",
                             msg_id, total_keys, len(server_targets))
+            if is_new_push and any(r.get("success") for r in results):
+                self.db.update_bark_message_id(msg_id, msg_id)
         except Exception as e:
             logger.exception("Push failed for %s: %s", msg_id, e)
             self.db.update_message_status(
                 msg_id, push_status=PUSH_FAILED, error_message=str(e),
             )
 
-    async def skip_and_push_raw(self, msg_id: str):
-        """Admin action: skip AI, push raw content directly."""
+    async def skip_and_push_raw(self, msg_id: str, update_to_bark: bool = False):
+        """Admin action: skip AI, push raw content directly. If update_to_bark and msg has bark_message_id, push with id to update existing Bark notification."""
         msg = self.db.get_message(msg_id)
         if not msg:
             return
@@ -373,6 +379,8 @@ class AsyncProcessor:
         push_params, group, _ = self._build_raw_params(
             raw_title, raw_subtitle, raw_body, sender_params, specified_group,
         )
+        if update_to_bark and msg.get("bark_message_id"):
+            push_params["id"] = str(msg.get("bark_message_id"))
 
         bark_params_str = json.dumps(
             {k: v for k, v in push_params.items()

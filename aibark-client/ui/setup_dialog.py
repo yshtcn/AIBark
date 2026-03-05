@@ -4,6 +4,7 @@ Guides the user to fill in server_url and user_key, then saves to client.json.
 """
 import json
 import logging
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -90,15 +91,11 @@ class SetupDialog(QDialog):
             "cache_dir": None,
         }
 
-        config_dir = Path.cwd() / "config"
+        config_dir = _app_dir() / "config"
         config_dir.mkdir(parents=True, exist_ok=True)
         config_path = config_dir / "client.json"
 
-        home_dir = Path.home() / ".aibark"
-        home_dir.mkdir(parents=True, exist_ok=True)
-        home_path = home_dir / "client.json"
-
-        for p in (config_path, home_path):
+        for p in (config_path,):
             try:
                 with open(p, "w", encoding="utf-8") as f:
                     json.dump(config, f, ensure_ascii=False, indent=2)
@@ -113,13 +110,20 @@ class SetupDialog(QDialog):
         return self.result_config
 
 
+def _app_dir() -> Path:
+    """Return the directory containing the exe (frozen) or cwd (dev)."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent
+    return Path.cwd()
+
+
 def needs_setup() -> bool:
     """Check if local client.json exists with valid config.
-    Only checks CWD paths — deleting the local config triggers re-setup
+    Only checks app-dir paths — deleting the local config triggers re-setup
     even if ~/.aibark/client.json still exists."""
     local_paths = [
-        Path.cwd() / "config" / "client.json",
-        Path.cwd() / "client.json",
+        _app_dir() / "config" / "client.json",
+        _app_dir() / "client.json",
     ]
     for p in local_paths:
         if p.exists():

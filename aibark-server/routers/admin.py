@@ -1,3 +1,4 @@
+import json
 import logging
 import secrets
 from typing import Optional
@@ -5,6 +6,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import JSONResponse
 
+from core.bark_client import forward_to_bark_multi
 from core.config_manager import (
     get_admin, get_users, get_groups, get_prompts, get_models_config,
     save_config, reload_config,
@@ -432,6 +434,7 @@ async def edit_and_requeue(msg_id: str, request: Request, auth=Depends(_require_
     )
 
     action = data.get("action", "requeue")
+    update_to_bark = data.get("update_to_bark", False)
     if action == "requeue":
         _db.increment_retry(msg_id)
         if _processor:
@@ -439,7 +442,44 @@ async def edit_and_requeue(msg_id: str, request: Request, auth=Depends(_require_
         return JSONResponse({"code": 200, "message": "已修改并重新排队"})
     elif action == "skip":
         if _processor:
-            await _processor.skip_and_push_raw(msg_id)
+            await _processor.skip_and_push_raw(msg_id, update_to_bark=update_to_bark)
         return JSONResponse({"code": 200, "message": "已修改并原文推送"})
     else:
         return JSONResponse({"code": 200, "message": "已修改（未重新处理）"})
+
+
+@router.post("/queue/recall/{msg_id}")
+async def recall_message(msg_id: str, auth=Depends(_require_auth)):
+    """Recall message from Bark (delete notification via id+delete)."""
+    if isinstance(auth, JSONResponse):
+        return auth
+    if not _db:
+        return JSONResponse({"code": 500, "message": "DB not initialized"}, status_code=500)
+    msg = _db.get_message(msg_id)
+    if not msg:
+        return JSONResponse({"code": 404, "message": "Message not found"}, status_code=404)
+    bark_message_id = msg.get("bark_message_id")
+    if not bark_message_id:
+        return JSONResponse({"code": 400, "message": "该消息无 Bark ID，无法召回"}, status_code=400)
+    try:
+        context = json.loads(msg.get("processing_context", "{}"))
+        server_targets = context.get("server_targets", {})
+        if not server_targets:
+            old_keys = context.get("device_keys", [])
+            old_server = context.get("bark_server", "")
+            if old_keys and old_server:
+                server_targets = {old_server: old_keys}
+        if not server_targets:
+            return JSONResponse({"code": 400, "message": "无推送目标，无法召回"}, status_code=400)
+        params = {"id": str(bark_message_id), "delete": "1"}
+        results = await forward_to_bark_multi(server_targets, params)
+        failures = [r for r in results if not r.get("success")]
+        if failures:
+            return JSONResponse(
+                {"code": 500, "message": f"召回失败: {len(failures)}/{len(results)} 个目标失败"},
+                status_code=500,
+            )
+        return JSONResponse({"code": 200, "message": "已从 Bark 召回"})
+    except Exception as e:
+        logger.exception("Recall failed for %s: %s", msg_id, e)
+        return JSONResponse({"code": 500, "message": str(e)}, status_code=500)

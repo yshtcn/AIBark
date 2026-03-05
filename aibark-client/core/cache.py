@@ -1,3 +1,4 @@
+import sys
 import sqlite3
 import time
 from pathlib import Path
@@ -5,7 +6,13 @@ from contextlib import contextmanager
 from typing import Optional
 
 
-DEFAULT_CACHE_DIR = Path.home() / ".aibark"
+def _default_cache_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent / "data"
+    return Path.home() / ".aibark"
+
+
+DEFAULT_CACHE_DIR = _default_cache_dir()
 
 
 class LocalCache:
@@ -81,6 +88,7 @@ class LocalCache:
     def upsert_messages(self, messages: list[dict]):
         with self._connect() as conn:
             for msg in messages:
+                server_read = 1 if msg.get("is_read") else 0
                 conn.execute(
                     """INSERT OR REPLACE INTO messages
                        (id, user_key, group_name, title, subtitle, body,
@@ -88,7 +96,7 @@ class LocalCache:
                         status, push_status, ai_processed,
                         created_at, server_url, is_read)
                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                               COALESCE((SELECT is_read FROM messages WHERE id = ?), 0))""",
+                               MAX(COALESCE((SELECT is_read FROM messages WHERE id = ?), 0), ?))""",
                     (
                         msg["id"], msg.get("user_key", ""), msg.get("group_name", ""),
                         msg.get("title", ""), msg.get("subtitle", ""),
@@ -97,7 +105,7 @@ class LocalCache:
                         msg.get("status", "completed"), msg.get("push_status", "sent"),
                         1 if msg.get("ai_processed", True) else 0,
                         msg.get("created_at", 0),
-                        msg.get("server_url", ""), msg["id"],
+                        msg.get("server_url", ""), msg["id"], server_read,
                     ),
                 )
 
@@ -108,6 +116,32 @@ class LocalCache:
                 (group_name, limit),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def get_messages_all(self, limit: int = 200) -> list[dict]:
+        """All messages across groups, newest first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM messages ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_messages_unread(self, limit: int = 200) -> list[dict]:
+        """Unread messages only, newest first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM messages WHERE is_read = 0 ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_totals(self) -> tuple[int, int]:
+        """Return (total_message_count, total_unread_count)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) as cnt, SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) as unread FROM messages"
+            ).fetchone()
+            return (row["cnt"] or 0, row["unread"] or 0)
 
     def get_all_groups(self) -> list[dict]:
         """Get all groups with message counts and latest message time, respecting pin order."""
@@ -134,6 +168,11 @@ class LocalCache:
             conn.execute(
                 "UPDATE messages SET is_read = 1 WHERE group_name = ?", (group_name,)
             )
+
+    def mark_all_read(self):
+        """Mark all messages as read locally."""
+        with self._connect() as conn:
+            conn.execute("UPDATE messages SET is_read = 1")
 
     def toggle_pin(self, group_name: str, pinned: bool):
         with self._connect() as conn:
