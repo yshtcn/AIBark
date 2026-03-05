@@ -719,7 +719,32 @@ async function retryAllFailed() {
 }
 
 /* ---- Messages ---- */
+let _userKeyMap = {};
+async function _buildUserKeyMap() {
+  try {
+    const [ur, gr] = await Promise.all([api('/users'), api('/groups')]);
+    const users = ur.data||{};
+    const groups = gr.data||{};
+    _userKeyMap = {};
+    for (const [uid, u] of Object.entries(users)) {
+      if (u.aibark_key) _userKeyMap[u.aibark_key] = { display: u.nickname ? `${u.nickname} (${uid})` : uid, type: 'user' };
+    }
+    for (const [gname, g] of Object.entries(groups)) {
+      if (g.aibark_group_key) _userKeyMap[g.aibark_group_key] = { display: gname, type: 'group' };
+    }
+  } catch(e) {}
+}
+function _recipientTag(userKey) {
+  if (!userKey) return '';
+  const info = _userKeyMap[userKey];
+  const label = info ? info.display : userKey;
+  const icon = info?.type === 'group' ? '👥 ' : '👤 ';
+  const bg = info?.type === 'group' ? '#fff3cd' : '#e8f4fd';
+  const color = info?.type === 'group' ? '#856404' : '#0c5460';
+  return `<span class="tag" style="background:${bg};color:${color}" title="${esc(userKey)}">${icon}${esc(label)}</span>`;
+}
 async function loadMessages() {
+  await _buildUserKeyMap();
   const uk = document.getElementById('msgUserFilter').value;
   const lim = document.getElementById('msgLimit').value||50;
   let url = '/messages?limit='+lim;
@@ -735,14 +760,58 @@ async function loadMessages() {
     const unreadTag = !m.is_read ? '<span class="tag" style="background:#ff4444;color:#fff;font-size:.72rem">未读</span>' : '';
     const ts = m.created_at ? new Date(m.created_at*1000).toLocaleString('zh-CN') : '';
     const modelTags = m.model_used ? m.model_used.split(', ').map(p=>`<span class="tag" style="background:#f0f0f0;color:#555;font-family:monospace;font-size:.72rem">${esc(p.trim())}</span>`).join('') : '';
+    const recipientTag = _recipientTag(m.user_key);
     h+=`<div class="msg-item" onclick="showMsgDetail('${esc(m.id)}')">
-      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${unreadTag}${aiTag}${statusTag}<span class="tag">${esc(m.group_name||'-')}</span>${modelTags}<span class="msg-title" style="flex:1">${esc(m.title||m.original_title||'(无标题)')}</span><span style="color:#999;font-size:.78rem">${ts}</span></div>
-      <div class="msg-body" style="margin-top:4px">${esc((m.body||m.original_body||'').substring(0,120))}${(m.body||m.original_body||'').length>120?'...':''}</div></div>`;
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">${unreadTag}${aiTag}${statusTag}${recipientTag}<span class="tag">${esc(m.group_name||'-')}</span>${modelTags}<span class="msg-title" style="flex:1">${esc(m.title||m.original_title||'(无标题)')}</span><span style="color:#999;font-size:.78rem">${ts}</span></div>
+      <div class="msg-body" style="margin-top:4px">${esc((m.body||m.original_body||'').substring(0,120))}${(m.body||m.original_body||'').length>120?'...':''}</div>
+      <div style="margin-top:6px;display:flex;gap:4px;justify-content:flex-end" onclick="event.stopPropagation()">
+        <button class="btn-sm" onclick="resendMsg('${esc(m.id)}')" title="重新处理并推送">重发</button>
+        <button class="btn-sm" onclick="showEditMsg('${esc(m.id)}')" title="编辑后重新处理">编辑</button>
+        <button class="btn-sm danger" onclick="deleteMsgRecord('${esc(m.id)}')" title="删除记录">删除</button>
+      </div></div>`;
   }
   el.innerHTML=h;
 }
-function showMsgDetail(msgId) {
+async function resendMsg(msgId) {
+  if (!confirm('重新将此消息加入 AI 处理队列并推送？')) return;
+  const r = await fetch(API+'/queue/retry/'+msgId,{method:'POST',headers:{'Authorization':'Bearer '+TOKEN}});
+  const d = await r.json();
+  toast(d.message||'已加入重发队列'); loadMessages();
+}
+async function deleteMsgRecord(msgId) {
+  if (!confirm('确定删除此消息记录？此操作不可恢复。')) return;
+  await fetch(API+'/queue/'+msgId,{method:'DELETE',headers:{'Authorization':'Bearer '+TOKEN}});
+  toast('已删除'); loadMessages();
+}
+function showEditMsg(msgId) {
   fetch('/message/'+msgId,{headers:{'Accept':'application/json'}}).then(r=>r.json()).then(data=>{
+    if (data.code!==200) { toast('消息不存在',true); return; }
+    const m = data.data;
+    openModal(`<h3>编辑消息</h3>
+      <div class="form-row"><label>标题</label><input type="text" id="em2-title" value="${esc(m.original_title||m.title||'')}"></div>
+      <div class="form-row"><label>内容</label><textarea id="em2-body" rows="5">${esc(m.original_body||m.body||'')}</textarea></div>
+      <div class="form-row"><label>分组名</label><input type="text" id="em2-group" value="${esc(m.group_name||'')}" placeholder="留空自动路由"></div>
+      <div class="modal-actions">
+        <button class="btn-secondary" onclick="closeModal()">取消</button>
+        <button class="btn-warning" onclick="doEditMsg('${esc(msgId)}','skip')">修改后直接推送</button>
+        <button class="btn-primary" onclick="doEditMsg('${esc(msgId)}','requeue')">修改后重新排队</button>
+      </div>`);
+  }).catch(()=>toast('加载失败',true));
+}
+async function doEditMsg(msgId, action) {
+  const body = {
+    title: document.getElementById('em2-title').value.trim(),
+    body: document.getElementById('em2-body').value.trim(),
+    group_name: document.getElementById('em2-group').value.trim() || undefined,
+    action: action,
+  };
+  const r = await fetch(API+'/queue/edit/'+msgId,{method:'POST',headers:{'Authorization':'Bearer '+TOKEN,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const d = await r.json();
+  closeModal(); toast(d.message||'已完成'); loadMessages();
+}
+function showMsgDetail(msgId) {
+  const _msgId = msgId;
+  fetch('/message/'+_msgId,{headers:{'Accept':'application/json'}}).then(r=>r.json()).then(data=>{
     if (data.code!==200) { toast('消息不存在',true); return; }
     const m = data.data;
     const ts = m.created_at ? new Date(m.created_at*1000).toLocaleString('zh-CN') : '';
@@ -764,11 +833,19 @@ function showMsgDetail(msgId) {
     }
     const modelTagsDetail = m.model_used ? m.model_used.split(', ').map(p=>`<span class="tag" style="background:#f0f0f0;color:#555;font-family:monospace;font-size:.78rem">${esc(p.trim())}</span>`).join('') : '';
     const readTag = m.is_read ? '<span class="tag" style="background:#d4edda;color:#155724;font-size:.75rem">已读</span>' : '<span class="tag" style="background:#ff4444;color:#fff;font-size:.75rem">未读</span>';
-    openModal(`<div style="display:flex;gap:6px;margin-bottom:.75rem;flex-wrap:wrap;align-items:center"><span class="tag">${esc(m.group_name||'-')}</span><span class="tag" style="background:${m.ai_processed?'#d4edda':'#f8d7da'};color:${m.ai_processed?'#155724':'#721c24'}">${m.ai_processed?'AI 处理':'原文透传'}</span>${modelTagsDetail}${readTag}<span style="color:#999;font-size:.82rem;margin-left:auto">${ts}</span></div>
+    const recipientDetail = _recipientTag(m.user_key);
+    openModal(`<div style="display:flex;gap:6px;margin-bottom:.75rem;flex-wrap:wrap;align-items:center">
+        ${recipientDetail}<span class="tag">${esc(m.group_name||'-')}</span>
+        <span class="tag" style="background:${m.ai_processed?'#d4edda':'#f8d7da'};color:${m.ai_processed?'#155724':'#721c24'}">${m.ai_processed?'AI 处理':'原文透传'}</span>
+        ${modelTagsDetail}${readTag}<span style="color:#999;font-size:.82rem;margin-left:auto">${ts}</span></div>
       <h3 style="margin-bottom:.5rem">${esc(m.title||'(无标题)')}</h3>
       ${m.subtitle?'<p style="color:#666;margin-bottom:.5rem">'+esc(m.subtitle)+'</p>':''}
       <div style="line-height:1.6;white-space:pre-wrap">${esc(m.body||'')}</div>${paramsHtml}${origHtml}
-      <div class="modal-actions"><button class="btn-secondary" onclick="closeModal()">关闭</button></div>`);
+      <div class="modal-actions">
+        <button class="btn-secondary" onclick="closeModal()">关闭</button>
+        <button class="btn-warning" onclick="closeModal();showEditMsg('${esc(_msgId)}')">编辑</button>
+        <button class="btn-primary" onclick="closeModal();resendMsg('${esc(_msgId)}')">重发</button>
+      </div>`);
   }).catch(e=>toast('加载失败',true));
 }
 
