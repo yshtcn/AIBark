@@ -92,53 +92,8 @@ async def push_unsubscribe(user_key: str, request: Request):
 
 SERVICE_WORKER_JS = r"""
 'use strict';
-
-const CACHE_NAME = 'aibark-v1';
-
 self.addEventListener('install', e => { self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(self.clients.claim()); });
-
-self.addEventListener('push', event => {
-  if (!event.data) return;
-  let payload;
-  try { payload = event.data.json(); } catch(e) { payload = { title: 'AIBark', body: event.data.text() }; }
-
-  const title = payload.title || 'AIBark';
-  const options = {
-    body: payload.body || '',
-    icon: payload.icon || '/app/icon-192.png',
-    badge: payload.badge || '/app/icon-192.png',
-    tag: payload.tag || payload.msg_id || 'aibark-msg',
-    data: { url: payload.url || '', msg_id: payload.msg_id || '' },
-    renotify: true,
-    requireInteraction: false,
-  };
-  if (payload.group) options.tag = 'aibark-' + payload.group;
-
-  event.waitUntil(self.registration.showNotification(title, options));
-});
-
-self.addEventListener('notificationclick', event => {
-  event.notification.close();
-  const data = event.notification.data || {};
-  const url = data.url || '/';
-
-  event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clients => {
-      for (const client of clients) {
-        if (client.url.includes('/app/') && 'focus' in client) {
-          client.postMessage({ type: 'notification-click', msg_id: data.msg_id });
-          return client.focus();
-        }
-      }
-      return self.clients.openWindow(url);
-    })
-  );
-});
-
-self.addEventListener('message', event => {
-  if (event.data && event.data.type === 'skip-waiting') self.skipWaiting();
-});
 """
 
 
@@ -505,18 +460,6 @@ a{color:var(--primary);text-decoration:none}
     <h2>设置</h2>
   </div>
   <div class="settings-content">
-    <div class="s-group" id="pushSettingsGroup">
-      <h3>推送通知</h3>
-      <div class="s-row" id="pushRow">
-        <label>浏览器推送</label>
-        <button class="toggle" id="pushToggle" onclick="togglePush()"></button>
-      </div>
-      <div class="s-row">
-        <label>推送状态</label>
-        <span class="s-val" id="pushStatus">检查中...</span>
-      </div>
-      <span class="s-hint" id="pushHint"></span>
-    </div>
     <div class="s-group">
       <h3>连接</h3>
       <div class="s-row">
@@ -558,10 +501,7 @@ let _activeGroup = '__all__';
 let _lastSync = 0;
 let _pollController = null;
 let _pollActive = false;
-let _swRegistration = null;
-let _pushSubscription = null;
 let _pinnedGroups = JSON.parse(localStorage.getItem('aibark_pinned_groups') || '[]');
-const _isDesktopClient = new URLSearchParams(location.search).get('source') === 'desktop';
 let _ctxTarget = null;
 let _dragGroup = null;
 
@@ -906,100 +846,6 @@ function toggleSettings() {
   document.getElementById('settingsPanel').classList.toggle('show');
 }
 
-/* ─── Push notifications ─── */
-async function initPush() {
-  const hint = document.getElementById('pushHint');
-  const pushRow = document.getElementById('pushRow');
-
-  if (_isDesktopClient) {
-    pushRow.style.display = 'none';
-    document.getElementById('pushStatus').textContent = '由桌面客户端管理';
-    hint.textContent = '推送通知通过桌面客户端的系统托盘提醒，可在托盘右键菜单中开关。';
-    return;
-  }
-
-  hint.textContent = '\u26a0 浏览器推送仅对当前设备/浏览器生效';
-
-  if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
-    document.getElementById('pushStatus').textContent = '浏览器不支持';
-    return;
-  }
-  try {
-    _swRegistration = await navigator.serviceWorker.register('/app/sw.js', { scope: '/app/' });
-    _pushSubscription = await _swRegistration.pushManager.getSubscription();
-    updatePushUI();
-
-    navigator.serviceWorker.addEventListener('message', e => {
-      if (e.data?.type === 'notification-click' && e.data.msg_id) {
-        showDetail(e.data.msg_id);
-      }
-    });
-  } catch (e) {
-    console.error('SW registration failed:', e);
-    document.getElementById('pushStatus').textContent = '注册失败';
-  }
-}
-
-function updatePushUI() {
-  const toggle = document.getElementById('pushToggle');
-  const status = document.getElementById('pushStatus');
-  if (_pushSubscription) {
-    toggle.classList.add('on');
-    status.textContent = '已启用';
-  } else {
-    toggle.classList.remove('on');
-    status.textContent = '未启用';
-  }
-}
-
-async function togglePush() {
-  if (_pushSubscription) {
-    try {
-      const endpoint = _pushSubscription.endpoint;
-      await _pushSubscription.unsubscribe();
-      _pushSubscription = null;
-      await fetch(APP_API + '/push-unsubscribe', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ endpoint }),
-      });
-      toast('已关闭推送');
-    } catch (e) { toast('关闭失败'); }
-  } else {
-    try {
-      const keyResp = await fetch(APP_API + '/vapid-public-key');
-      const keyData = await keyResp.json();
-      if (!keyData.vapidPublicKey) { toast('服务器未配置推送'); return; }
-
-      const applicationServerKey = urlBase64ToUint8Array(keyData.vapidPublicKey);
-      _pushSubscription = await _swRegistration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey,
-      });
-
-      await fetch(APP_API + '/push-subscribe', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ subscription: _pushSubscription.toJSON() }),
-      });
-      toast('推送已启用');
-    } catch (e) {
-      console.error('Push subscribe error:', e);
-      toast('启用失败: ' + (e.message || ''));
-    }
-  }
-  updatePushUI();
-}
-
-function urlBase64ToUint8Array(base64String) {
-  const padding = '='.repeat((4 - base64String.length % 4) % 4);
-  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
-  const raw = atob(base64);
-  const arr = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
-  return arr;
-}
-
 /* ─── Keyboard shortcuts ─── */
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
@@ -1019,7 +865,6 @@ document.getElementById('userKeyDisplay').textContent = USER_KEY;
 (async function init() {
   await doSync(true);
   startPoll();
-  initPush();
 })();
 </script>
 </body>

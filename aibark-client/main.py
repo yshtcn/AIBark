@@ -4,6 +4,7 @@ AIBark Client — lightweight WebView shell with system tray.
 Opens the server-side web client in a native window, minimizes to system tray,
 and shows desktop notifications when new messages arrive via long-polling.
 """
+import os
 import sys
 import json
 import threading
@@ -336,11 +337,16 @@ def run_gui():
     def quit_app():
         _state["alive"] = False
         poller.stop()
-        tray.stop()
         try:
             window.destroy()
         except Exception:
             pass
+        tray.stop()
+        # pywebview/pystray may leave threads alive; force exit after brief grace
+        def _force_exit():
+            time.sleep(2)
+            os._exit(0)
+        threading.Thread(target=_force_exit, daemon=True).start()
 
     tray = TrayManager(on_toggle=toggle_window, on_quit=quit_app)
     poller = NotificationPoller(server_url, user_key, tray)

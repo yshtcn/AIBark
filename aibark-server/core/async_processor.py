@@ -189,15 +189,7 @@ class AsyncProcessor:
             # ── Push to Bark ──
             await self._do_push(msg_id, push_params, server_targets)
 
-            # Build Web Push payload
-            wp_payload = {
-                "title": push_params.get("title", raw_title),
-                "body": push_params.get("body", raw_body),
-                "group": group,
-                "msg_id": msg_id,
-                "url": self._build_message_url(msg_id),
-            }
-            self._notify_clients(user_key, key_type, user_ids, web_push_payload=wp_payload)
+            self._notify_clients(user_key, key_type, user_ids)
 
         except Exception as e:
             logger.exception("Processing failed for message %s", msg_id)
@@ -208,23 +200,17 @@ class AsyncProcessor:
             )
             self._notify_clients(user_key, key_type, user_ids)
 
-    def _notify_clients(self, user_key: str, key_type: str, user_ids: list,
-                         web_push_payload: dict | None = None):
+    def _notify_clients(self, user_key: str, key_type: str, user_ids: list):
         if not self._hub:
             return
         self._hub.notify(user_key)
 
-        all_keys = [user_key]
         if key_type == "group" and user_ids:
             users = get_users(self.config_dir)
             for uid in user_ids:
                 ak = users.get(uid, {}).get("aibark_key")
                 if ak and ak != user_key:
                     self._hub.notify(ak)
-                    all_keys.append(ak)
-
-        if web_push_payload:
-            asyncio.ensure_future(self._send_web_push(all_keys, web_push_payload))
 
     async def _do_ai(
         self,
@@ -460,15 +446,6 @@ class AsyncProcessor:
         if self._hub and user_key:
             self._hub.notify(user_key)
 
-        wp_payload = {
-            "title": push_params.get("title", raw_title),
-            "body": push_params.get("body", raw_body),
-            "group": group,
-            "msg_id": msg_id,
-            "url": self._build_message_url(msg_id),
-        }
-        await self._send_web_push([user_key], wp_payload)
-
     def _save_group_copies(
         self, msg: dict, user_ids: list, primary_user_key: str,
         group: str, push_params: dict, raw_title: str, raw_body: str,
@@ -490,21 +467,6 @@ class AsyncProcessor:
                     bark_params=bark_params_str,
                     ai_processed=ai_processed,
                 )
-
-    async def _send_web_push(self, user_keys: list[str], payload: dict):
-        """Send Web Push notifications to all subscribed browsers for the given user keys."""
-        try:
-            from core.webpush_manager import send_web_push_many
-            results = await send_web_push_many(user_keys, payload, self.config_dir)
-            for uk, res_list in results.items():
-                ok = sum(1 for r in res_list if r.get("success"))
-                fail = len(res_list) - ok
-                if ok:
-                    logger.info("Web Push sent to %s: %d ok, %d failed", uk, ok, fail)
-        except ImportError:
-            logger.debug("pywebpush not installed, skipping web push")
-        except Exception:
-            logger.warning("Web Push send failed", exc_info=True)
 
     @staticmethod
     def _build_message_url(msg_id: str) -> str:
