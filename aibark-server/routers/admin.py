@@ -46,21 +46,44 @@ def _require_auth(authorization: str = Header(...)):
 
 @router.post("/login")
 async def login(request: Request):
-    """Login with admin_key, returns session token."""
+    """Login with admin_key, returns session token. Requires Turnstile after repeated failures."""
+    from core.turnstile import (
+        needs_captcha, record_failure, clear_failures,
+        verify_turnstile_token, is_turnstile_enabled, get_turnstile_site_key,
+    )
+
+    client_ip = request.client.host if request.client else "unknown"
+
     try:
         body = await request.json()
     except Exception:
         return JSONResponse({"code": 400, "message": "Invalid request"}, status_code=400)
 
+    if needs_captcha(client_ip):
+        turnstile_token = body.get("turnstile_token", "")
+        if not turnstile_token:
+            return JSONResponse({
+                "code": 429, "message": "captcha_required",
+                "turnstile_site_key": get_turnstile_site_key(),
+            }, status_code=429)
+        if not await verify_turnstile_token(turnstile_token, client_ip):
+            return JSONResponse({"code": 403, "message": "验证码校验失败"}, status_code=403)
+
     admin_key = body.get("admin_key", "")
     admin = get_admin()
 
     if admin_key and admin_key == admin.get("admin_key"):
+        clear_failures(client_ip)
         token = secrets.token_hex(32)
         _sessions[token] = {"type": "admin_key"}
         return JSONResponse({"code": 200, "token": token})
 
-    return JSONResponse({"code": 401, "message": "Invalid admin key"}, status_code=401)
+    record_failure(client_ip)
+    resp: dict = {"code": 401, "message": "Invalid admin key"}
+    if needs_captcha(client_ip) and is_turnstile_enabled():
+        resp["captcha_required"] = True
+        resp["turnstile_site_key"] = get_turnstile_site_key()
+    return JSONResponse(resp, status_code=401)
 
 
 @router.post("/logout")
@@ -162,12 +185,15 @@ async def get_settings(auth=Depends(_require_auth)):
     if isinstance(auth, JSONResponse):
         return auth
     admin = get_admin()
+    ts = admin.get("turnstile", {})
     safe = {
         "server_url": admin.get("server_url", ""),
         "bark_server": admin.get("bark_server", ""),
         "admin_key": admin.get("admin_key", ""),
         "setup_completed": admin.get("setup_completed", False),
         "oauth2_enabled": admin.get("oauth2", {}).get("enabled", False),
+        "turnstile_site_key": ts.get("site_key", ""),
+        "turnstile_secret_key": "***" if ts.get("secret_key") else "",
     }
     return JSONResponse({"code": 200, "data": safe})
 
@@ -186,6 +212,12 @@ async def update_settings(request: Request, auth=Depends(_require_auth)):
         admin["server_url"] = data["server_url"]
     if "bark_server" in data:
         admin["bark_server"] = data["bark_server"]
+    if "turnstile_site_key" in data or "turnstile_secret_key" in data:
+        ts = admin.setdefault("turnstile", {})
+        if "turnstile_site_key" in data:
+            ts["site_key"] = data["turnstile_site_key"]
+        if "turnstile_secret_key" in data and data["turnstile_secret_key"] != "***":
+            ts["secret_key"] = data["turnstile_secret_key"]
     save_config("admin", admin)
     reload_config("admin")
     return JSONResponse({"code": 200, "message": "Settings updated"})

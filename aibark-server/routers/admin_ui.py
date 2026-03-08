@@ -130,6 +130,7 @@ tr:hover td{background:#fafbff}
     <h1>AIBark</h1>
     <p>管理后台</p>
     <input type="password" id="keyInput" placeholder="输入管理员密钥 (admin_key)" autofocus>
+    <div id="captchaBox" style="display:none;margin-bottom:1rem"></div>
     <button class="btn-login" onclick="doLogin()">登录</button>
     <div class="err" id="loginErr">密钥错误，请重试</div>
   </div>
@@ -174,7 +175,7 @@ tr:hover td{background:#fafbff}
           <button class="btn-warning" onclick="openFullEditor('users')">整页 JSON 编辑</button>
         </div>
         <div class="card">
-          <table><thead><tr><th>ID</th><th>昵称</th><th>AIBark Key</th><th>设备数</th><th>操作</th></tr></thead>
+          <table><thead><tr><th>ID</th><th>昵称</th><th>AIBark Key</th><th>设备数</th><th>Web 客户端</th><th>操作</th></tr></thead>
           <tbody id="usersTable"></tbody></table>
         </div>
       </div>
@@ -318,6 +319,12 @@ tr:hover td{background:#fafbff}
           <div class="form-row"><label>Bark 服务端地址</label><input type="text" id="set-bark-server"></div>
           <div style="margin-top:1rem"><button class="btn-primary" onclick="saveSettings()">保存设置</button></div>
         </div>
+        <div class="card"><h3>Cloudflare Turnstile 验证码</h3>
+          <p style="font-size:.85rem;color:#666;margin-bottom:.75rem">配置后，用户和管理员登录连续失败 2 次将触发人机验证。留空则不启用。</p>
+          <div class="form-row"><label>Site Key（站点密钥）</label><input type="text" id="set-ts-site-key" placeholder="0x..."></div>
+          <div class="form-row"><label>Secret Key（服务端密钥）</label><input type="password" id="set-ts-secret-key" placeholder="0x..."></div>
+          <div style="margin-top:1rem"><button class="btn-primary" onclick="saveTurnstile()">保存验证码配置</button></div>
+        </div>
         <div class="card"><h3>管理员密钥</h3>
           <p style="font-size:.85rem;color:#666;margin-bottom:.5rem">当前密钥：</p>
           <div class="key-display" id="set-admin-key" style="padding:8px 12px;font-size:1rem">-</div>
@@ -362,14 +369,51 @@ function toast(msg, isErr) {
 }
 function esc(s) { const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
 
+let _adminCaptchaNeeded = false;
+let _adminTurnstileSiteKey = '';
+let _adminTurnstileWidgetId = null;
+
+function _loadTurnstileScript(cb) {
+  if (window.turnstile) { cb(); return; }
+  const s = document.createElement('script');
+  s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+  s.onload = cb;
+  document.head.appendChild(s);
+}
+
+function _showAdminCaptcha(siteKey) {
+  _adminCaptchaNeeded = true;
+  _adminTurnstileSiteKey = siteKey;
+  const box = document.getElementById('captchaBox');
+  box.style.display = 'block';
+  box.innerHTML = '';
+  _loadTurnstileScript(() => {
+    _adminTurnstileWidgetId = window.turnstile.render(box, {
+      sitekey: siteKey, theme: 'auto', callback: function(t) { window._adminTurnstileToken = t; },
+    });
+  });
+}
+
 async function doLogin() {
   const key = document.getElementById('keyInput').value.trim();
   if (!key) return;
+  const payload = { admin_key: key };
+  if (_adminCaptchaNeeded && window._adminTurnstileToken) {
+    payload.turnstile_token = window._adminTurnstileToken;
+  }
   try {
-    const r = await fetch(API + '/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ admin_key: key }) });
+    const r = await fetch(API + '/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     const d = await r.json();
-    if (d.token) { TOKEN = d.token; localStorage.setItem('aibark_token', TOKEN); showApp(); }
-    else document.getElementById('loginErr').style.display = 'block';
+    if (d.token) { TOKEN = d.token; localStorage.setItem('aibark_token', TOKEN); showApp(); return; }
+    if (d.captcha_required || d.message === 'captcha_required') {
+      _showAdminCaptcha(d.turnstile_site_key);
+      document.getElementById('loginErr').textContent = '请完成验证后重试';
+    } else {
+      document.getElementById('loginErr').textContent = '密钥错误，请重试';
+    }
+    document.getElementById('loginErr').style.display = 'block';
+    if (_adminTurnstileWidgetId != null && window.turnstile) window.turnstile.reset(_adminTurnstileWidgetId);
+    window._adminTurnstileToken = '';
   } catch(e) { document.getElementById('loginErr').style.display = 'block'; }
 }
 function doLogout() {
@@ -437,10 +481,11 @@ async function loadUsers() {
   const tb = document.getElementById('usersTable');
   const mf = document.getElementById('msgUserFilter');
   mf.innerHTML = '<option value="">全部用户</option>';
-  if (!Object.keys(data).length) { tb.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#888">暂无用户</td></tr>'; return; }
+  if (!Object.keys(data).length) { tb.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#888">暂无用户</td></tr>'; return; }
   let h = '';
   for (const [uid, u] of Object.entries(data)) {
-    h += `<tr><td><code>${esc(uid)}</code></td><td>${esc(u.nickname)}</td><td><span class="key-display">${esc(u.aibark_key)}</span></td><td>${(u.bark_url||[]).length}</td><td><button class="btn-sm" onclick="showEditUser('${esc(uid)}')">编辑</button> <button class="btn-sm danger" onclick="deleteUser('${esc(uid)}')">删除</button></td></tr>`;
+    const webUrl = '/app/' + encodeURIComponent(u.aibark_key||'');
+    h += `<tr><td><code>${esc(uid)}</code></td><td>${esc(u.nickname)}</td><td><span class="key-display">${esc(u.aibark_key)}</span></td><td>${(u.bark_url||[]).length}</td><td><a href="${webUrl}" target="_blank" class="btn-sm" style="text-decoration:none">打开</a></td><td><button class="btn-sm" onclick="showEditUser('${esc(uid)}')">编辑</button> <button class="btn-sm danger" onclick="deleteUser('${esc(uid)}')">删除</button></td></tr>`;
     mf.innerHTML += `<option value="${esc(u.aibark_key)}">${esc(u.nickname)}</option>`;
   }
   tb.innerHTML = h;
@@ -1127,7 +1172,15 @@ async function doCompose() {
 
 /* ---- Settings ---- */
 async function loadSettings() {
-  try { const r=await api('/settings'); const d=r.data||{}; document.getElementById('set-server-url').value=d.server_url||''; document.getElementById('set-bark-server').value=d.bark_server||''; document.getElementById('set-admin-key').textContent=d.admin_key||'-'; } catch(e){ toast('加载失败',true); }
+  try {
+    const r=await api('/settings'); const d=r.data||{};
+    document.getElementById('set-server-url').value=d.server_url||'';
+    document.getElementById('set-bark-server').value=d.bark_server||'';
+    document.getElementById('set-admin-key').textContent=d.admin_key||'-';
+    document.getElementById('set-ts-site-key').value=d.turnstile_site_key||'';
+    document.getElementById('set-ts-secret-key').value=d.turnstile_secret_key==='***'?'***':'';
+    document.getElementById('set-ts-secret-key').placeholder=d.turnstile_secret_key==='***'?'已配置（留空不修改）':'0x...';
+  } catch(e){ toast('加载失败',true); }
 }
 async function saveSettings() {
   const su=document.getElementById('set-server-url').value.trim(), bs=document.getElementById('set-bark-server').value.trim();
@@ -1135,6 +1188,15 @@ async function saveSettings() {
   const r=await fetch(API+'/settings',{method:'POST',headers:{'Authorization':'Bearer '+TOKEN,'Content-Type':'application/json'},body:JSON.stringify({server_url:su,bark_server:bs})});
   const d=await r.json();
   if (d.code===200) toast('已保存'); else toast(d.message||'失败',true);
+}
+async function saveTurnstile() {
+  const sk=document.getElementById('set-ts-site-key').value.trim();
+  const sec=document.getElementById('set-ts-secret-key').value.trim();
+  const payload={turnstile_site_key:sk};
+  if (sec && sec!=='***') payload.turnstile_secret_key=sec;
+  const r=await fetch(API+'/settings',{method:'POST',headers:{'Authorization':'Bearer '+TOKEN,'Content-Type':'application/json'},body:JSON.stringify(payload)});
+  const d=await r.json();
+  if (d.code===200) toast('验证码配置已保存'); else toast(d.message||'保存失败',true);
 }
 
 (async function(){ if(TOKEN){ try{await api('/users');showApp();}catch(e){doLogout();} } })();

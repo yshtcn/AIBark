@@ -14,6 +14,8 @@ from core.notification_hub import NotificationHub
 from routers import bark, message, sync, mcp, admin
 from routers.admin_ui import router as admin_ui_router
 from routers.setup import router as setup_router, check_setup_status, is_setup_completed
+from routers.web_client import router as web_client_router, init_deps as web_client_init
+from routers.landing import router as landing_router, init_config_dir as landing_init
 
 logging.basicConfig(
     level=logging.INFO,
@@ -22,11 +24,12 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 def _load_version() -> str:
-    for base in (Path(__file__).parent.parent, Path(__file__).parent):
+    for base in (Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent):
         p = base / "version.json"
         if p.exists():
             try:
-                return json.loads(p.read_text(encoding="utf-8")).get("server", "unknown")
+                data = json.loads(p.read_text(encoding="utf-8"))
+                return data.get("version") or data.get("server") or "unknown"
             except Exception:
                 pass
     return "unknown"
@@ -59,6 +62,8 @@ async def lifespan(app: FastAPI):
     sync.init_hub(hub)
     admin.init_db(db)
     admin.init_processor(processor)
+    web_client_init(db, hub, config_dir=CONFIG_DIR)
+    landing_init(config_dir=CONFIG_DIR)
 
     if is_setup_completed():
         await processor.start()
@@ -77,11 +82,11 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AIBark",
     description="AI-powered Bark push notification middleware",
-    version="0.2.0",
+    version=SERVER_VERSION,
     lifespan=lifespan,
 )
 
-SETUP_PASSTHROUGH = {"/setup", "/setup/status", "/setup/save", "/healthz", "/openapi.json", "/docs", "/redoc", "/admin/dashboard", "/mcp"}
+SETUP_PASSTHROUGH = {"/setup", "/setup/status", "/setup/save", "/healthz", "/openapi.json", "/docs", "/redoc", "/admin/dashboard", "/mcp", "/app", "/validate-key"}
 
 
 @app.middleware("http")
@@ -93,15 +98,16 @@ async def setup_guard(request: Request, call_next):
     return await call_next(request)
 
 
+@app.get("/healthz")
+async def healthz():
+    return {"status": "ok", "setup_completed": is_setup_completed()}
+
 app.include_router(setup_router)
 app.include_router(admin_ui_router)
+app.include_router(web_client_router)
 app.include_router(message.router)
 app.include_router(sync.router)
 app.include_router(mcp.router)
 app.include_router(admin.router)
+app.include_router(landing_router)
 app.include_router(bark.router)
-
-
-@app.get("/healthz")
-async def healthz():
-    return {"status": "ok", "setup_completed": is_setup_completed()}

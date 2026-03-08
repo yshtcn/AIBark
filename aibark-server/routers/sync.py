@@ -179,6 +179,48 @@ async def sync_queue(
     })
 
 
+@router.get("/sync/preferences")
+async def get_preferences(
+    user_key: str = Query(..., description="用户 key（AU_ 前缀）"),
+):
+    """Get user preferences (pinned groups, etc.)."""
+    if not _db:
+        return JSONResponse({"code": 500, "message": "DB not initialized"}, status_code=500)
+    resolved = resolve_key(user_key)
+    if resolved["key_type"] == KeyType.DEVICE:
+        return JSONResponse(
+            {"code": 400, "message": "sync requires AU_ or AG_ key"}, status_code=400,
+        )
+    prefs = _db.get_user_preferences(user_key)
+    return JSONResponse({"code": 200, "data": prefs})
+
+
+@router.put("/sync/preferences")
+async def save_preferences(
+    request: Request,
+    user_key: str = Query(..., description="用户 key（AU_ 前缀）"),
+):
+    """Save user preferences. Body: JSON object with preference keys."""
+    if not _db:
+        return JSONResponse({"code": 500, "message": "DB not initialized"}, status_code=500)
+    resolved = resolve_key(user_key)
+    if resolved["key_type"] == KeyType.DEVICE:
+        return JSONResponse(
+            {"code": 400, "message": "sync requires AU_ or AG_ key"}, status_code=400,
+        )
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse({"code": 400, "message": "body must be JSON object"}, status_code=400)
+    except Exception:
+        return JSONResponse({"code": 400, "message": "invalid JSON"}, status_code=400)
+
+    existing = _db.get_user_preferences(user_key)
+    existing.update(body)
+    _db.save_user_preferences(user_key, existing)
+    return JSONResponse({"code": 200, "message": "ok", "data": existing})
+
+
 @router.get("/sync/wait")
 async def sync_wait(
     user_key: str = Query(..., description="用户 key（AU_ 前缀）"),

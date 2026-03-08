@@ -204,6 +204,7 @@ class AsyncProcessor:
         if not self._hub:
             return
         self._hub.notify(user_key)
+
         if key_type == "group" and user_ids:
             users = get_users(self.config_dir)
             for uid in user_ids:
