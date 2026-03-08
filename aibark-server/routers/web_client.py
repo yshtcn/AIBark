@@ -506,9 +506,10 @@ let _activeGroup = '__all__';
 let _lastSync = 0;
 let _pollController = null;
 let _pollActive = false;
-let _pinnedGroups = JSON.parse(localStorage.getItem('aibark_pinned_groups') || '[]');
+let _pinnedGroups = [];
 let _ctxTarget = null;
 let _dragGroup = null;
+let _prefsSaving = false;
 
 /* ─── Utils ─── */
 function esc(s) { const d = document.createElement('div'); d.textContent = s||''; return d.innerHTML; }
@@ -771,6 +772,13 @@ async function markAllRead() {
 /* ─── Group pinning ─── */
 function savePinnedGroups() {
   localStorage.setItem('aibark_pinned_groups', JSON.stringify(_pinnedGroups));
+  if (_prefsSaving) return;
+  _prefsSaving = true;
+  fetch(SYNC_API + '/preferences?user_key=' + encodeURIComponent(USER_KEY), {
+    method: 'PUT',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({pinned_groups: _pinnedGroups}),
+  }).catch(() => {}).finally(() => { _prefsSaving = false; });
 }
 function pinGroup(name) {
   if (!_pinnedGroups.includes(name)) {
@@ -868,6 +876,24 @@ document.addEventListener('visibilitychange', () => {
 document.getElementById('userKeyDisplay').textContent = USER_KEY;
 
 (async function init() {
+  try {
+    const r = await fetch(SYNC_API + '/preferences?user_key=' + encodeURIComponent(USER_KEY));
+    if (r.ok) {
+      const d = await r.json();
+      const serverPinned = (d.data && d.data.pinned_groups) || [];
+      if (serverPinned.length) {
+        _pinnedGroups = serverPinned;
+        localStorage.setItem('aibark_pinned_groups', JSON.stringify(_pinnedGroups));
+      } else {
+        _pinnedGroups = JSON.parse(localStorage.getItem('aibark_pinned_groups') || '[]');
+        if (_pinnedGroups.length) savePinnedGroups();
+      }
+    } else {
+      _pinnedGroups = JSON.parse(localStorage.getItem('aibark_pinned_groups') || '[]');
+    }
+  } catch {
+    _pinnedGroups = JSON.parse(localStorage.getItem('aibark_pinned_groups') || '[]');
+  }
   await doSync(true);
   startPoll();
 })();

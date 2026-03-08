@@ -31,6 +31,12 @@ class MessageDB:
     def _init_db(self):
         with self._connect() as conn:
             conn.executescript("""
+                CREATE TABLE IF NOT EXISTS user_preferences (
+                    user_key TEXT PRIMARY KEY,
+                    preferences TEXT NOT NULL DEFAULT '{}',
+                    updated_at REAL NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS messages (
                     id TEXT PRIMARY KEY,
                     user_key TEXT NOT NULL,
@@ -477,6 +483,32 @@ class MessageDB:
         with self._connect() as conn:
             rows = conn.execute(query, params).fetchall()
             return [dict(r) for r in rows]
+
+    # ── User preferences ──
+
+    def get_user_preferences(self, user_key: str) -> dict:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT preferences FROM user_preferences WHERE user_key = ?",
+                (user_key,),
+            ).fetchone()
+            if row:
+                try:
+                    return json.loads(row[0])
+                except (json.JSONDecodeError, TypeError):
+                    return {}
+            return {}
+
+    def save_user_preferences(self, user_key: str, preferences: dict):
+        now = time.time()
+        pref_json = json.dumps(preferences, ensure_ascii=False)
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO user_preferences (user_key, preferences, updated_at)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(user_key) DO UPDATE SET preferences = ?, updated_at = ?""",
+                (user_key, pref_json, now, pref_json, now),
+            )
 
     def get_recent_history(
         self, user_key: str, group_name: Optional[str] = None, count: int = 20
