@@ -24,7 +24,15 @@ RETRY_DELAY = 10
 
 
 def _load_version() -> str:
-    for base in (Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent):
+    search_dirs = [Path(__file__).resolve().parent]
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            search_dirs.insert(0, Path(meipass))
+        search_dirs.append(Path(sys.executable).parent)
+    else:
+        search_dirs.append(Path(__file__).resolve().parent.parent)
+    for base in search_dirs:
         p = base / "version.json"
         if p.exists():
             try:
@@ -154,15 +162,13 @@ def _create_tray_icon():
 
 
 class TrayManager:
-    def __init__(self, on_toggle, on_show, on_quit):
-        self._on_toggle = on_toggle
-        self._on_show = on_show
+    def __init__(self, on_activate, on_quit):
+        self._on_activate = on_activate
         self._on_quit = on_quit
         self._notifications_enabled = True
         self._show_content = True
         self._tray = None
         self._unread = 0
-        self._last_notify_at = 0.0
 
     def start(self):
         import pystray
@@ -174,10 +180,7 @@ class TrayManager:
         self._tray.run()
 
     def _default_action(self):
-        if time.time() - self._last_notify_at < 10:
-            self._on_show()
-        else:
-            self._on_toggle()
+        self._on_activate()
 
     def _build_menu(self):
         import pystray
@@ -216,7 +219,6 @@ class TrayManager:
 
     def show_notification(self, title: str, message: str):
         if self._tray and self._notifications_enabled:
-            self._last_notify_at = time.time()
             if self._show_content:
                 self._tray.notify(message, title)
             else:
@@ -237,10 +239,13 @@ class TrayManager:
 class NotificationPoller:
     """Background thread that long-polls the server for new messages."""
 
-    def __init__(self, server_url: str, user_key: str, tray: TrayManager):
+    def __init__(self, server_url: str, user_key: str, tray: TrayManager,
+                 is_visible_fn=None, on_refresh=None):
         self.server_url = server_url.rstrip("/")
         self.user_key = user_key
         self.tray = tray
+        self._is_visible = is_visible_fn or (lambda: False)
+        self._on_refresh = on_refresh
         self._running = False
         self._thread: Optional[threading.Thread] = None
 
@@ -267,7 +272,7 @@ class NotificationPoller:
                     data = resp.json()
                     notified = data.get("data", {}).get("notified", False)
 
-                    if notified and self.tray.notifications_enabled:
+                    if notified:
                         self._fetch_and_notify(client)
 
             except Exception as e:
@@ -276,7 +281,7 @@ class NotificationPoller:
                     time.sleep(RETRY_DELAY)
 
     def _fetch_and_notify(self, client):
-        """Fetch recent unread messages and show a desktop notification."""
+        """Fetch recent unread messages and notify based on window visibility."""
         try:
             resp = client.get(
                 f"{self.server_url}/sync/messages",
@@ -292,12 +297,19 @@ class NotificationPoller:
 
             if unread:
                 self.tray.update_tooltip(len(unread))
-                latest = unread[0]
-                title = latest.get("title") or latest.get("original_title") or "新消息"
-                body = latest.get("body") or latest.get("original_body") or ""
-                if len(unread) > 1:
-                    body = (body[:100] + f"\n— 还有 {len(unread) - 1} 条未读消息").strip()
-                self.tray.show_notification(title, body[:200])
+
+                if self._is_visible():
+                    # Window visible (foreground/background): refresh page, no notification
+                    if self._on_refresh:
+                        self._on_refresh()
+                else:
+                    # Window hidden/minimized: show system notification
+                    latest = unread[0]
+                    title = latest.get("title") or latest.get("original_title") or "新消息"
+                    body = latest.get("body") or latest.get("original_body") or ""
+                    if len(unread) > 1:
+                        body = (body[:100] + f"\n— 还有 {len(unread) - 1} 条未读消息").strip()
+                    self.tray.show_notification(title, body[:200])
         except Exception as e:
             logger.warning("Notification fetch error: %s", e)
 
@@ -330,19 +342,34 @@ def run_gui():
 
     _state = {"alive": True, "visible": True}
 
+    def _refresh_page():
+        """Trigger a page refresh in the WebView."""
+        try:
+            window.evaluate_js('if(typeof doRefresh==="function"){doRefresh();}else{location.reload();}')
+        except Exception:
+            logger.debug("Page refresh failed (window may be loading)", exc_info=True)
+
+    def _show_and_refresh():
+        """Show the window and refresh the page to show latest messages."""
+        try:
+            window.show()
+            window.restore()
+            _state["visible"] = True
+        except Exception:
+            logger.warning("Failed to show window", exc_info=True)
+        threading.Timer(0.5, _refresh_page).start()
+
     def toggle_window():
         if not _state["alive"]:
             return
-        try:
-            if _state["visible"]:
+        if _state["visible"]:
+            try:
                 window.hide()
                 _state["visible"] = False
-            else:
-                window.show()
-                window.restore()
-                _state["visible"] = True
-        except Exception:
-            pass
+            except Exception:
+                logger.warning("Failed to hide window", exc_info=True)
+        else:
+            _show_and_refresh()
 
     def quit_app():
         _state["alive"] = False
@@ -352,23 +379,17 @@ def run_gui():
         except Exception:
             pass
         tray.stop()
-        # pywebview/pystray may leave threads alive; force exit after brief grace
         def _force_exit():
             time.sleep(2)
             os._exit(0)
         threading.Thread(target=_force_exit, daemon=True).start()
 
-    def show_window():
-        if not _state["visible"]:
-            try:
-                window.show()
-                window.restore()
-                _state["visible"] = True
-            except Exception:
-                pass
-
-    tray = TrayManager(on_toggle=toggle_window, on_show=show_window, on_quit=quit_app)
-    poller = NotificationPoller(server_url, user_key, tray)
+    tray = TrayManager(on_activate=toggle_window, on_quit=quit_app)
+    poller = NotificationPoller(
+        server_url, user_key, tray,
+        is_visible_fn=lambda: _state["visible"],
+        on_refresh=_refresh_page,
+    )
 
     def on_closing():
         """Minimize to tray instead of closing."""

@@ -48,10 +48,15 @@ def build():
     print()
     print("[build] Constructing PyInstaller command...")
 
+    version_json = os.path.join(os.path.dirname(__file__) or '.', 'version.json')
+    if not os.path.exists(version_json):
+        print(f"[WARN] version.json not found at {version_json}, version will show 'unknown'")
+
     pyinstaller_args = [
         '--onefile',
         '--noconsole',
         '--name', 'aibark',
+        '--add-data', f'{version_json}{os.pathsep}.',
         '--hidden-import', 'webview',
         '--hidden-import', 'webview.platforms.edgechromium',
         '--hidden-import', 'pystray',
