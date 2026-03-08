@@ -155,6 +155,18 @@ async def _handle_push(key: str, params: dict[str, Any]) -> JSONResponse:
         if _hub:
             for target_uk in target_user_keys:
                 _hub.notify(target_uk)
+
+        try:
+            from core.webpush_manager import send_web_push_many
+            wp_payload = {
+                "title": raw_title, "body": raw_body,
+                "group": group, "msg_id": msg_id,
+                "url": _build_message_url(msg_id) if msg_id else "",
+            }
+            await send_web_push_many(target_user_keys, wp_payload)
+        except Exception:
+            pass
+
         return JSONResponse({"code": 200, "message": "success", "data": result})
 
     # ── AI enabled: async path ──

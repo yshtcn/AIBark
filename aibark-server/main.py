@@ -14,6 +14,7 @@ from core.notification_hub import NotificationHub
 from routers import bark, message, sync, mcp, admin
 from routers.admin_ui import router as admin_ui_router
 from routers.setup import router as setup_router, check_setup_status, is_setup_completed
+from routers.web_client import router as web_client_router, init_deps as web_client_init
 
 logging.basicConfig(
     level=logging.INFO,
@@ -59,6 +60,7 @@ async def lifespan(app: FastAPI):
     sync.init_hub(hub)
     admin.init_db(db)
     admin.init_processor(processor)
+    web_client_init(db, hub, config_dir=CONFIG_DIR)
 
     if is_setup_completed():
         await processor.start()
@@ -81,7 +83,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-SETUP_PASSTHROUGH = {"/setup", "/setup/status", "/setup/save", "/healthz", "/openapi.json", "/docs", "/redoc", "/admin/dashboard", "/mcp"}
+SETUP_PASSTHROUGH = {"/setup", "/setup/status", "/setup/save", "/healthz", "/openapi.json", "/docs", "/redoc", "/admin/dashboard", "/mcp", "/app"}
 
 
 @app.middleware("http")
@@ -95,6 +97,7 @@ async def setup_guard(request: Request, call_next):
 
 app.include_router(setup_router)
 app.include_router(admin_ui_router)
+app.include_router(web_client_router)
 app.include_router(message.router)
 app.include_router(sync.router)
 app.include_router(mcp.router)

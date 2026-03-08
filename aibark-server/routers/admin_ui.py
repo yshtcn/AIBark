@@ -174,7 +174,7 @@ tr:hover td{background:#fafbff}
           <button class="btn-warning" onclick="openFullEditor('users')">整页 JSON 编辑</button>
         </div>
         <div class="card">
-          <table><thead><tr><th>ID</th><th>昵称</th><th>AIBark Key</th><th>设备数</th><th>操作</th></tr></thead>
+          <table><thead><tr><th>ID</th><th>昵称</th><th>AIBark Key</th><th>设备数</th><th>Web 客户端</th><th>操作</th></tr></thead>
           <tbody id="usersTable"></tbody></table>
         </div>
       </div>
@@ -437,10 +437,11 @@ async function loadUsers() {
   const tb = document.getElementById('usersTable');
   const mf = document.getElementById('msgUserFilter');
   mf.innerHTML = '<option value="">全部用户</option>';
-  if (!Object.keys(data).length) { tb.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#888">暂无用户</td></tr>'; return; }
+  if (!Object.keys(data).length) { tb.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#888">暂无用户</td></tr>'; return; }
   let h = '';
   for (const [uid, u] of Object.entries(data)) {
-    h += `<tr><td><code>${esc(uid)}</code></td><td>${esc(u.nickname)}</td><td><span class="key-display">${esc(u.aibark_key)}</span></td><td>${(u.bark_url||[]).length}</td><td><button class="btn-sm" onclick="showEditUser('${esc(uid)}')">编辑</button> <button class="btn-sm danger" onclick="deleteUser('${esc(uid)}')">删除</button></td></tr>`;
+    const webUrl = '/app/' + encodeURIComponent(u.aibark_key||'');
+    h += `<tr><td><code>${esc(uid)}</code></td><td>${esc(u.nickname)}</td><td><span class="key-display">${esc(u.aibark_key)}</span></td><td>${(u.bark_url||[]).length}</td><td><a href="${webUrl}" target="_blank" class="btn-sm" style="text-decoration:none">打开</a></td><td><button class="btn-sm" onclick="showEditUser('${esc(uid)}')">编辑</button> <button class="btn-sm danger" onclick="deleteUser('${esc(uid)}')">删除</button></td></tr>`;
     mf.innerHTML += `<option value="${esc(u.aibark_key)}">${esc(u.nickname)}</option>`;
   }
   tb.innerHTML = h;
