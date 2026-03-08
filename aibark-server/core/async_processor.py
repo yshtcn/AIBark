@@ -108,6 +108,10 @@ class AsyncProcessor:
                 if old_keys and old_server:
                     server_targets = {old_server: old_keys}
 
+            mcp_source = context.get("mcp_source", False)
+            mcp_payload = context.get("mcp_payload")
+            extra_params = context.get("extra_params", {})
+
             # ── AI Processing ──
             relay_steps: list = []
             if skip_ai:
@@ -121,7 +125,20 @@ class AsyncProcessor:
                     raw_title, raw_subtitle, raw_body,
                     sender_params, specified_group,
                     user_data, user_key,
+                    force_direct_handler=mcp_source,
                 )
+
+            # MCP: prepend inbound payload step + merge extra params (e.g. markdown)
+            if mcp_source:
+                relay_steps.insert(0, {
+                    "step": 0,
+                    "name": "MCP 入站",
+                    "source": "mcp",
+                    "payload": mcp_payload or {},
+                })
+                for k, v in extra_params.items():
+                    if k not in push_params:
+                        push_params[k] = v
 
             bark_params_str = json.dumps(
                 {k: v for k, v in push_params.items()
@@ -203,11 +220,15 @@ class AsyncProcessor:
         specified_group: Optional[str],
         user_data: dict,
         user_key: str,
+        force_direct_handler: bool = False,
     ) -> tuple[dict, str, bool, str, list]:
         """
         Run AI relay pipeline: routing → handling.
         Step 1 (Router AI) outputs JSON → passed as context to Step 2 (Handler AI).
         Raises on failure (caller decides fallback).
+
+        When force_direct_handler=True (MCP), routing runs normally but
+        handler uses 'direct' mode (skip AI content processing, apply default_params).
 
         Returns: (push_params, group, ai_processed, model_used, relay_steps)
         """
@@ -263,6 +284,7 @@ class AsyncProcessor:
             history=history,
             route_context=route_result,
             config_dir=self.config_dir,
+            force_direct=force_direct_handler,
         )
 
         ai_processed = ai_result.pop("ai_processed", True)

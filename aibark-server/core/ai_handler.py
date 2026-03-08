@@ -113,11 +113,13 @@ async def handle_message(
     history: Optional[list[dict]] = None,
     route_context: Optional[dict] = None,
     config_dir: Optional[str] = None,
+    force_direct: bool = False,
 ) -> dict[str, Any]:
     """
     Process message content using the group's AI model and prompt.
 
-    If handler_model_group is 'direct' (case-insensitive), skip AI and push as-is.
+    If handler_model_group is 'direct' (case-insensitive) or force_direct=True,
+    skip AI and push as-is (still applies group default_params).
 
     Returns dict with final Bark push params plus 'ai_processed', 'model_used', '_debug'.
     """
@@ -135,11 +137,14 @@ async def handle_message(
         models_config = get_models_config(config_dir)
         handler_model_group = models_config.get("default_MessageHandler")
 
+    is_direct = force_direct or (handler_model_group and handler_model_group.strip().lower() == "direct")
+
     # ── Direct passthrough: skip AI ──
-    if handler_model_group and handler_model_group.strip().lower() == "direct":
-        logger.info("Group '%s' is set to 'direct', skipping Handler AI", handler_group)
+    if is_direct:
+        source_label = "MCP 直发" if force_direct else f"分组 '{handler_group}' 设置为 direct"
+        logger.info("%s, skipping Handler AI", source_label)
         result = _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False, "direct")
-        result["_debug"] = {"note": f"分组 '{handler_group}' 设置为 direct，跳过 Handler AI，原文直发"}
+        result["_debug"] = {"note": f"{source_label}，跳过 Handler AI，原文直发"}
         return result
 
     # ── Validate model group exists before making any AI call ──
