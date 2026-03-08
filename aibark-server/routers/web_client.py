@@ -151,13 +151,17 @@ async def icon_512():
 # ── Version info ──────────────────────────────────────────────────────────
 
 def _load_version() -> str:
-    for base in (Path(__file__).resolve().parent.parent, Path(__file__).resolve().parent):
-        vp = base / "version.json"
+    p = Path(__file__).resolve().parent
+    for _ in range(5):
+        vp = p / "version.json"
         if vp.exists():
             try:
                 return json.loads(vp.read_text(encoding="utf-8")).get("server", "unknown")
             except Exception:
                 pass
+        if p.parent == p:
+            break
+        p = p.parent
     return "unknown"
 
 
