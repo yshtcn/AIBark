@@ -32,6 +32,7 @@ def _load_version() -> str:
     return "unknown"
 
 SERVER_VERSION = _load_version()
+mcp.init_version(SERVER_VERSION)
 logger.info("AIBark Server v%s starting", SERVER_VERSION)
 
 CONFIG_DIR = os.environ.get("AIBARK_CONFIG_DIR", None)
@@ -77,7 +78,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-SETUP_PASSTHROUGH = {"/setup", "/setup/status", "/setup/save", "/healthz", "/openapi.json", "/docs", "/redoc", "/admin/dashboard"}
+SETUP_PASSTHROUGH = {"/setup", "/setup/status", "/setup/save", "/healthz", "/openapi.json", "/docs", "/redoc", "/admin/dashboard", "/mcp"}
 
 
 @app.middleware("http")
