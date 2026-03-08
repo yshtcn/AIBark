@@ -43,6 +43,14 @@ def _debug_section(dbg: dict) -> str:
         return f'<div class="rl-box"><div class="rl-box-label">说明</div><div class="rl-field"><span style="white-space:pre-wrap">{_esc(note)}</span></div></div>'
 
     parts = []
+    req = dbg.get("request")
+    if req and isinstance(req, dict):
+        rows = "".join(
+            f'<div class="rl-field"><span>{_esc(k)}</span><span>{_esc(str(v))}</span></div>'
+            for k, v in req.items() if v is not None and str(v) != ""
+        )
+        if rows:
+            parts.append(f'<div class="rl-box"><div class="rl-box-label">AI API 请求参数</div>{rows}</div>')
     if dbg.get("system_prompt"):
         sp = _esc(dbg["system_prompt"])
         parts.append(f'<details class="rl-sub"><summary>系统提示词</summary><pre class="rl-pre">{sp}</pre></details>')

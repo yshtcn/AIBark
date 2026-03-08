@@ -27,7 +27,7 @@ async def call_ai_model(
     config_dir: Optional[str] = None,
     history: Optional[list[dict]] = None,
     json_mode: bool = False,
-) -> tuple[str, str, str]:
+) -> tuple[str, str, dict]:
     """
     Call an AI model via OpenAI-compatible API.
 
@@ -36,7 +36,8 @@ async def call_ai_model(
     - "random"    → shuffled order (different each call)
 
     Returns:
-        (content, model_nickname, api_url)
+        (content, model_nickname, request_meta)
+        request_meta includes api_url, model, timeout, response_format etc.
     """
     models_config = get_models_config(config_dir)
     model_groups = models_config.get("model_Group", {})
@@ -106,7 +107,7 @@ async def _call_with_fallback(
     history: Optional[list[dict]],
     json_mode: bool,
     group_name: str = "",
-) -> tuple[str, str, str]:
+) -> tuple[str, str, dict]:
     """Try each model in order; log failures and continue to next."""
     errors: list[str] = []
     total = len(model_names)
@@ -157,7 +158,7 @@ async def _call_single_model(
     user_message: str,
     history: Optional[list[dict]],
     json_mode: bool,
-) -> tuple[str, str, str]:
+) -> tuple[str, str, dict]:
     url = model_info.get("url", "")
     api_key = model_info.get("API_key", "")
     model_name = model_info.get("model", "")
@@ -172,12 +173,22 @@ async def _call_single_model(
 
     payload: dict = {"model": model_name, "messages": messages}
 
-    if json_mode or choices.get("response_format") == "json_object":
+    use_json_mode = json_mode or choices.get("response_format") == "json_object"
+    if use_json_mode:
         payload["response_format"] = {"type": "json_object"}
 
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {api_key}",
+    }
+
+    request_meta: dict = {
+        "api_url": url,
+        "model": model_name,
+        "nickname": nickname,
+        "timeout": f"{timeout:.0f}s",
+        "message_count": len(messages),
+        "response_format": "json_object" if use_json_mode else "text",
     }
 
     logger.info("POST %s (model=%s, timeout=%.0fs)", url, nickname, timeout)
@@ -187,5 +198,11 @@ async def _call_single_model(
         data = resp.json()
 
     content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+    usage = data.get("usage")
+    if usage:
+        request_meta["tokens_prompt"] = usage.get("prompt_tokens", "")
+        request_meta["tokens_completion"] = usage.get("completion_tokens", "")
+        request_meta["tokens_total"] = usage.get("total_tokens", "")
+
     logger.info("Model '%s' responded OK", nickname)
-    return content, nickname, url
+    return content, nickname, request_meta
