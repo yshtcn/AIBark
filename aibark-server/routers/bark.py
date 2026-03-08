@@ -16,6 +16,7 @@ router = APIRouter()
 _db: Optional[MessageDB] = None
 _processor = None
 _hub = None
+_config_dir = None
 
 SENDER_PARAM_KEYS = {"level", "sound", "call", "badge", "icon", "image", "isArchive", "volume", "copy", "autoCopy", "action", "ciphertext"}
 
@@ -33,6 +34,11 @@ def init_processor(processor):
 def init_hub(hub):
     global _hub
     _hub = hub
+
+
+def init_config_dir(config_dir):
+    global _config_dir
+    _config_dir = config_dir
 
 
 def _build_message_url(msg_id: str) -> str:
@@ -163,9 +169,11 @@ async def _handle_push(key: str, params: dict[str, Any]) -> JSONResponse:
                 "group": group, "msg_id": msg_id,
                 "url": _build_message_url(msg_id) if msg_id else "",
             }
-            await send_web_push_many(target_user_keys, wp_payload)
+            await send_web_push_many(target_user_keys, wp_payload, config_dir=_config_dir)
+        except ImportError:
+            logger.debug("pywebpush not installed, skipping web push")
         except Exception:
-            pass
+            logger.warning("Web push failed in bark skip_ai path", exc_info=True)
 
         return JSONResponse({"code": 200, "message": "success", "data": result})
 

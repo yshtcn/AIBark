@@ -502,9 +502,9 @@ class AsyncProcessor:
                 if ok:
                     logger.info("Web Push sent to %s: %d ok, %d failed", uk, ok, fail)
         except ImportError:
-            pass
+            logger.debug("pywebpush not installed, skipping web push")
         except Exception:
-            logger.debug("Web Push send failed (non-critical)", exc_info=True)
+            logger.warning("Web Push send failed", exc_info=True)
 
     @staticmethod
     def _build_message_url(msg_id: str) -> str:

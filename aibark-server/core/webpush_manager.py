@@ -145,14 +145,16 @@ async def send_web_push(
     """Send Web Push to all subscriptions for a user_key.
     Returns list of results per subscription."""
     from pywebpush import webpush, WebPushException
-    from cryptography.hazmat.primitives.serialization import load_pem_private_key
     from core.config_manager import get_admin
 
     subs = get_subscriptions(user_key, config_dir)
     if not subs:
+        logger.debug("No web push subscriptions for %s", user_key)
         return []
 
-    priv_pem, _ = get_vapid_keys(config_dir)
+    cdir = _get_config_dir(config_dir)
+    vapid_key_path = str(cdir / _VAPID_PRIVATE_KEY_FILE)
+
     admin = get_admin(config_dir)
     server_url = admin.get("server_url", "").rstrip("/")
     vapid_claims = {
@@ -163,30 +165,31 @@ async def send_web_push(
     results = []
     expired_endpoints = []
 
+    logger.info("Sending web push to %s (%d subscriptions)", user_key, len(subs))
+
     for sub_info in subs:
         endpoint = sub_info.get("endpoint", "")
         try:
             webpush(
                 subscription_info=sub_info,
                 data=payload_json,
-                vapid_private_key=priv_pem.decode("utf-8"),
+                vapid_private_key=vapid_key_path,
                 vapid_claims=vapid_claims,
+                content_encoding="aes128gcm",
             )
             results.append({"endpoint": endpoint, "success": True})
+            logger.info("Web push OK → %s", endpoint[:80])
         except WebPushException as e:
-            status_code = getattr(e, "response", None)
-            if status_code and hasattr(status_code, "status_code"):
-                code = status_code.status_code
-            else:
-                code = 0
+            resp = getattr(e, "response", None)
+            code = getattr(resp, "status_code", 0) if resp else 0
             if code in (404, 410):
                 expired_endpoints.append(endpoint)
-                logger.info("Removing expired subscription: %s", endpoint[:60])
+                logger.info("Removing expired subscription (HTTP %d): %s", code, endpoint[:60])
             else:
-                logger.warning("Web push failed for %s: %s", endpoint[:60], e)
+                logger.warning("Web push failed (HTTP %d) for %s: %s", code, endpoint[:60], e)
             results.append({"endpoint": endpoint, "success": False, "error": str(e)})
         except Exception as e:
-            logger.warning("Web push error for %s: %s", endpoint[:60], e)
+            logger.warning("Web push error for %s: %s", endpoint[:60], e, exc_info=True)
             results.append({"endpoint": endpoint, "success": False, "error": str(e)})
 
     for ep in expired_endpoints:

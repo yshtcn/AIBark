@@ -53,6 +53,7 @@ async def lifespan(app: FastAPI):
     bark.init_db(db)
     bark.init_processor(processor)
     bark.init_hub(hub)
+    bark.init_config_dir(CONFIG_DIR)
     mcp.init_db(db)
     mcp.init_processor(processor)
     mcp.init_hub(hub)

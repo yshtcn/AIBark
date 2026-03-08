@@ -37,16 +37,16 @@ CLIENT_VERSION = _load_version()
 
 
 def _app_dir() -> Path:
+    """Return the directory containing the exe (frozen) or the script file (dev)."""
     if getattr(sys, "frozen", False):
         return Path(sys.executable).parent
-    return Path.cwd()
+    return Path(__file__).resolve().parent
 
 
 def load_config() -> dict:
     for p in (
         _app_dir() / "config" / "client.json",
         _app_dir() / "client.json",
-        Path.home() / ".aibark" / "client.json",
     ):
         if p.exists():
             with open(p, "r", encoding="utf-8") as f:

@@ -15,11 +15,30 @@ if sys.platform == 'win32':
     sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
 
+def _check_exe_locked(exe_path):
+    """Check if the target exe is locked (running or held by another process)."""
+    if not os.path.exists(exe_path):
+        return False
+    try:
+        with open(exe_path, 'a'):
+            pass
+        return False
+    except (PermissionError, OSError):
+        return True
+
+
 def build():
     print("=" * 60)
     print("  AIBark Client - PyInstaller EXE Build")
     print("=" * 60)
     print()
+
+    exe_name = 'aibark.exe' if sys.platform == 'win32' else 'aibark'
+    exe_path = os.path.join('dist', exe_name)
+    if _check_exe_locked(exe_path):
+        print(f"[ERROR] {exe_path} is locked (probably still running).")
+        print("        Please close the running AIBark client first, then retry.")
+        return 1
 
     for d in ('build', 'dist'):
         if os.path.isdir(d):
