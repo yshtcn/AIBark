@@ -234,6 +234,35 @@ async def _handle_notify(key: str, arguments: dict) -> dict:
         ensure_ascii=False,
     )
 
+    # Build relay_steps for traceability (matches async_processor format)
+    relay_steps = [
+        {
+            "step": 1,
+            "name": "路由",
+            "source": route_result.get("source", ""),
+            "handler_group": handler_group,
+            "bark_group": bark_group,
+            "model": "",
+            "input": {"title": raw_title, "body": raw_body, "specified_group": specified_group},
+        },
+        {
+            "step": 2,
+            "name": "MCP直发",
+            "group": handler_group,
+            "model": "",
+            "ai_processed": False,
+            "source": "mcp",
+            "output": {"title": raw_title, "body": raw_body, "subtitle": raw_subtitle},
+        },
+        {
+            "step": 3,
+            "name": "Bark 推送",
+            "push_urls": [f"{s.rstrip('/')}/push" for s in server_targets],
+            "device_count": sum(len(ks) for ks in server_targets.values()),
+            "payload": push_params,
+        },
+    ]
+
     # Step 3: Save to DB
     msg_id = None
     if _db:
@@ -255,6 +284,7 @@ async def _handle_notify(key: str, arguments: dict) -> dict:
             if msg_url:
                 push_params["url"] = msg_url
             push_params["id"] = msg_id
+            _db.update_processing_context(msg_id, {"relay_steps": relay_steps})
 
     push_params.pop("device_key", None)
     push_params.pop("device_keys", None)
