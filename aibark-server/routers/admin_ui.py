@@ -791,6 +791,7 @@ function _renderDebugSection(dbg) {
   if (dbg.note && Object.keys(dbg).length===1) return `<div class="rl-box" style="margin-top:6px"><div class="rl-box-lbl">说明</div><div class="rl-fld"><span style="white-space:pre-wrap">${esc(dbg.note)}</span></div></div>`;
   let p = '';
   const codeStyle = 'background:#1e1e1e;color:#d4d4d4;border-radius:5px;padding:8px;font-size:.75rem;font-family:Consolas,monospace;white-space:pre-wrap;word-break:break-all;max-height:240px;overflow-y:auto;margin-top:4px;display:block';
+  if (dbg.api_url) p += `<div style="margin-top:4px;font-size:.78rem;color:#555">API: <code style="background:#f0f4ff;padding:1px 4px;border-radius:3px;font-family:monospace;color:#1a73e8;font-size:.75rem">${esc(dbg.api_url)}</code></div>`;
   if (dbg.system_prompt) p += `<details style="margin-top:4px"><summary style="font-size:.78rem;color:#1a73e8;cursor:pointer;list-style:none;user-select:none">▶ 系统提示词</summary><code style="${codeStyle}">${esc(dbg.system_prompt)}</code></details>`;
   if (dbg.user_message) p += `<details style="margin-top:4px"><summary style="font-size:.78rem;color:#1a73e8;cursor:pointer;list-style:none;user-select:none">▶ 发给 AI 的消息</summary><code style="${codeStyle}">${esc(dbg.user_message)}</code></details>`;
   if (dbg.raw_response) p += `<details style="margin-top:4px"><summary style="font-size:.78rem;color:#1a73e8;cursor:pointer;list-style:none;user-select:none">▶ AI 原始回复</summary><code style="${codeStyle}">${esc(dbg.raw_response)}</code></details>`;
@@ -828,6 +829,20 @@ function _renderRelaySteps(steps) {
         boxHtml = `<div class="rl-box"><div class="rl-box-lbl">AI 输出</div>${t?'<div class="rl-fld"><span>标题</span><span>'+esc(t)+'</span></div>':''}${b?'<div class="rl-fld"><span>内容</span><span>'+esc(b)+(s.output.body&&s.output.body.length>150?'...':'')+'</span></div>':''}</div>`;
       }
       boxHtml += _renderDebugSection(s.debug);
+    } else if (s.step===3) {
+      const urls = (s.push_urls||[]).map(u=>'<code>'+esc(u)+'</code>').join(', ');
+      detail = `推送地址: ${urls}`;
+      detail += `<br>设备数量: <strong>${s.device_count||0}</strong>`;
+      if (s.payload) {
+        let rows = '';
+        for (const [k,v] of Object.entries(s.payload)) {
+          if (v!==null&&v!==undefined&&v!=='') {
+            const sv = String(v);
+            rows += `<div class="rl-fld"><span>${esc(k)}</span><span>${esc(sv.length>200?sv.substring(0,200)+'...':sv)}</span></div>`;
+          }
+        }
+        if (rows) boxHtml = `<div class="rl-box"><div class="rl-box-lbl">推送载荷</div>${rows}</div>`;
+      }
     } else {
       detail = src;
       boxHtml = _renderDebugSection(s.debug);

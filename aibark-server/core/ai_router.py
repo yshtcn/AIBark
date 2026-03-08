@@ -181,7 +181,7 @@ async def route_message_ai(
     bark_group_hint = specified_group_hint
 
     try:
-        content, model_nickname = await call_ai_model(
+        content, model_nickname, api_url = await call_ai_model(
             system_prompt=system_prompt,
             user_message=user_message,
             model_group=router_model_group,
@@ -190,6 +190,7 @@ async def route_message_ai(
         )
 
         debug_info = {
+            "api_url": api_url,
             "system_prompt": system_prompt,
             "user_message": user_message,
             "raw_response": content,

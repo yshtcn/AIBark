@@ -141,6 +141,24 @@ class AsyncProcessor:
                 model_used=model_used,
             )
 
+            # ── Step 3: Build Bark push preview ──
+            if server_targets:
+                step3_payload = dict(push_params)
+                step3_msg_url = self._build_message_url(msg_id)
+                if step3_msg_url:
+                    step3_payload["url"] = step3_msg_url
+                step3_payload.pop("device_key", None)
+                step3_payload.pop("device_keys", None)
+                if "id" not in step3_payload:
+                    step3_payload["id"] = msg_id
+                relay_steps.append({
+                    "step": 3,
+                    "name": "Bark 推送",
+                    "push_urls": [f"{s.rstrip('/')}/push" for s in server_targets],
+                    "device_count": sum(len(ks) for ks in server_targets.values()),
+                    "payload": step3_payload,
+                })
+
             # Save relay steps to processing_context for later inspection
             if relay_steps:
                 self.db.update_processing_context(msg_id, {"relay_steps": relay_steps})

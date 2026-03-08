@@ -160,16 +160,6 @@ async def view_message(request: Request, msg_id: str):
     original_body = html_mod.escape(msg.get("original_body", "")).replace("\n", "<br>")
     model_used = html_mod.escape(msg.get("model_used", "") or "")
 
-    # Parse relay steps from processing_context
-    relay_html = ""
-    try:
-        ctx = json.loads(msg.get("processing_context") or "{}")
-        steps = ctx.get("relay_steps", [])
-        if steps:
-            relay_html = _render_relay_steps(steps)
-    except Exception:
-        pass
-
     status_labels = {"pending": "待处理", "processing": "处理中", "completed": "", "failed": "处理失败"}
     status_colors = {
         "pending": "background:#fff3cd;color:#856404",
@@ -266,7 +256,6 @@ async def view_message(request: Request, msg_id: str):
   <div class="body">{body}</div>
   {"<div class='original'><h3>原始消息</h3><p><strong>" + original_title + "</strong></p><p>" + original_body + "</p></div>" if msg.get("ai_processed") else ""}
 </div>
-{relay_html}
 </body>
 </html>"""
 

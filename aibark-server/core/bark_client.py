@@ -61,6 +61,7 @@ async def _push_batch(
     payload = {**params, "device_keys": device_keys}
     payload.pop("device_key", None)
 
+    logger.info("POST %s (batch, %d devices)", url, len(device_keys))
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(
@@ -75,10 +76,11 @@ async def _push_batch(
                 "response": data,
                 "device_keys": device_keys,
                 "bark_message_id": bid,
+                "push_url": url,
             }
     except Exception as e:
         logger.exception("Batch push failed: %s", e)
-        return {"success": False, "error": str(e), "device_keys": device_keys}
+        return {"success": False, "error": str(e), "device_keys": device_keys, "push_url": url}
 
 
 async def _push_single(
@@ -91,6 +93,7 @@ async def _push_single(
     url = f"{bark_server.rstrip('/')}/push"
     payload = {**params, "device_key": device_key}
 
+    logger.info("POST %s (device=%s...)", url, device_key[:8])
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             resp = await client.post(
@@ -105,10 +108,11 @@ async def _push_single(
                 "response": data,
                 "device_key": device_key,
                 "bark_message_id": bid,
+                "push_url": url,
             }
     except Exception as e:
         logger.exception("Single push failed to %s: %s", device_key, e)
-        return {"success": False, "error": str(e), "device_key": device_key}
+        return {"success": False, "error": str(e), "device_key": device_key, "push_url": url}
 
 
 async def forward_to_bark_multi(

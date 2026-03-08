@@ -27,7 +27,7 @@ async def call_ai_model(
     config_dir: Optional[str] = None,
     history: Optional[list[dict]] = None,
     json_mode: bool = False,
-) -> tuple[str, str]:
+) -> tuple[str, str, str]:
     """
     Call an AI model via OpenAI-compatible API.
 
@@ -36,7 +36,7 @@ async def call_ai_model(
     - "random"    → shuffled order (different each call)
 
     Returns:
-        (content, model_nickname)
+        (content, model_nickname, api_url)
     """
     models_config = get_models_config(config_dir)
     model_groups = models_config.get("model_Group", {})
@@ -106,7 +106,7 @@ async def _call_with_fallback(
     history: Optional[list[dict]],
     json_mode: bool,
     group_name: str = "",
-) -> tuple[str, str]:
+) -> tuple[str, str, str]:
     """Try each model in order; log failures and continue to next."""
     errors: list[str] = []
     total = len(model_names)
@@ -157,7 +157,7 @@ async def _call_single_model(
     user_message: str,
     history: Optional[list[dict]],
     json_mode: bool,
-) -> tuple[str, str]:
+) -> tuple[str, str, str]:
     url = model_info.get("url", "")
     api_key = model_info.get("API_key", "")
     model_name = model_info.get("model", "")
@@ -180,7 +180,7 @@ async def _call_single_model(
         "Authorization": f"Bearer {api_key}",
     }
 
-    logger.debug("Sending request to '%s' with timeout=%.0fs", nickname, timeout)
+    logger.info("POST %s (model=%s, timeout=%.0fs)", url, nickname, timeout)
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(url, json=payload, headers=headers)
         resp.raise_for_status()
@@ -188,4 +188,4 @@ async def _call_single_model(
 
     content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
     logger.info("Model '%s' responded OK", nickname)
-    return content, nickname
+    return content, nickname, url

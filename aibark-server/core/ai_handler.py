@@ -91,6 +91,15 @@ def _build_handler_system_prompt(
         for k, v in sender_specified.items():
             lines.append(f'  "{k}" : {v}  ({BARK_PARAM_DOCS.get(k, "")})')
 
+    lines.append("")
+    lines.append("变量替换（节省 token）：")
+    lines.append("若需在输出中引用原始消息内容，可使用以下变量，系统将自动替换为完整原文：")
+    lines.append("  {{original_title}} — 原始标题")
+    lines.append("  {{original_body}} — 原始正文")
+    lines.append("  {{original_subtitle}} — 原始副标题")
+    lines.append('示例："body": "摘要内容\\n\\n原文：{{original_body}}"')
+    lines.append("注意：仅在确实需要保留完整原文时使用变量，一般情况请直接改写和精简。")
+
     return "\n".join(lines)
 
 
@@ -189,7 +198,7 @@ async def handle_message(
             ai_history.append({"role": "assistant", "content": ai_content})
 
     try:
-        content, model_nickname = await call_ai_model(
+        content, model_nickname, api_url = await call_ai_model(
             system_prompt=system_prompt,
             user_message=user_message,
             model_group=handler_model_group,
@@ -199,6 +208,7 @@ async def handle_message(
         )
 
         debug_info = {
+            "api_url": api_url,
             "system_prompt": system_prompt,
             "user_message": user_message,
             "raw_response": content,
@@ -211,6 +221,8 @@ async def handle_message(
             result = _build_result(raw_title, raw_subtitle, raw_body, {}, original_params, default_params, False, model_nickname)
             result["_debug"] = debug_info
             return result
+
+        _replace_variables(ai_result, raw_title, raw_subtitle, raw_body)
 
         logger.info(
             "AI processed message for group '%s': title=%s (model: %s)",
@@ -242,6 +254,20 @@ def _build_user_message(
     if body:
         parts.append(f"内容: {body}")
     return "\n".join(parts) if parts else "(空消息)"
+
+
+def _replace_variables(result: dict, raw_title: str, raw_subtitle: str, raw_body: str):
+    """Replace {{original_*}} placeholders in AI output with actual original content."""
+    replacements = {
+        "{{original_title}}": raw_title,
+        "{{original_body}}": raw_body,
+        "{{original_subtitle}}": raw_subtitle,
+    }
+    for key in ("title", "body", "subtitle"):
+        if key in result and isinstance(result[key], str):
+            for var, val in replacements.items():
+                if var in result[key]:
+                    result[key] = result[key].replace(var, val)
 
 
 def _parse_ai_response(response: str) -> dict:
