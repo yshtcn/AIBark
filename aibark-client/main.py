@@ -171,11 +171,11 @@ def _win32_show_window(title="AIBark"):
         hwnd = user32.FindWindowW(None, title)
         if not hwnd:
             return
-        SW_RESTORE = 9
-        user32.ShowWindow(hwnd, SW_RESTORE)
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)   # SW_RESTORE for minimized windows
+        else:
+            user32.ShowWindow(hwnd, 5)   # SW_SHOW — no size change
         user32.SetForegroundWindow(hwnd)
-        user32.BringWindowToTop(hwnd)
-        logger.debug("Win32 API: window shown (hwnd=%s)", hwnd)
     except Exception:
         logger.debug("Win32 show window failed", exc_info=True)
 
@@ -425,12 +425,11 @@ def run_gui():
 
     def _show_and_refresh():
         """Show the window and refresh the page to show latest messages."""
+        _win32_show_window("AIBark")
         try:
             window.show()
-            window.restore()
         except Exception:
-            logger.debug("pywebview show/restore failed", exc_info=True)
-        _win32_show_window("AIBark")
+            logger.debug("pywebview show failed", exc_info=True)
         _state["visible"] = True
         threading.Timer(0.5, _refresh_page).start()
 
