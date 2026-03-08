@@ -4,6 +4,10 @@ MCP (Model Context Protocol) Streamable HTTP endpoint.
 Implements a native MCP server compatible with Claude Code, VS Code, etc.
 Exposes a 'notify' tool matching Bark's MCP interface.
 The endpoint format is /mcp/{key}, where key can be a device key, AU_ user key, or AG_ group key.
+
+Message flow for AU_/AG_ keys:
+  route_message (keyword/mapping/fallback) → apply group default_params → save DB → push Bark → notify hub
+AI handler is skipped since MCP clients are AI agents themselves.
 """
 import json
 import logging
@@ -13,8 +17,9 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, Response
 
 from core.key_resolver import resolve_key, KeyType
+from core.ai_router import route_message
 from core.bark_client import forward_to_bark, forward_to_bark_multi
-from core.config_manager import get_admin, get_users
+from core.config_manager import get_admin, get_users, get_prompts
 from models.db import MessageDB
 
 logger = logging.getLogger(__name__)
@@ -26,6 +31,12 @@ LATEST_PROTOCOL_VERSION = "2025-03-26"
 _server_version = "unknown"
 _db: Optional[MessageDB] = None
 _hub = None
+
+BARK_OPTIONAL_KEYS = frozenset({
+    "level", "sound", "call", "badge", "icon", "image",
+    "isArchive", "volume", "copy", "autoCopy", "action", "ciphertext",
+    "subtitle",
+})
 
 
 def init_version(version: str):
@@ -87,11 +98,6 @@ NOTIFY_TOOL = {
     },
 }
 
-SENDER_PARAM_KEYS = {
-    "level", "sound", "call", "badge", "icon", "image",
-    "isArchive", "volume", "copy", "autoCopy", "action", "ciphertext",
-}
-
 
 def _jsonrpc_response(msg_id: Any, result: dict) -> JSONResponse:
     return JSONResponse(
@@ -119,15 +125,38 @@ def _build_message_url(msg_id: str) -> str:
     return f"{base}/message/{msg_id}" if base else ""
 
 
+def _apply_group_defaults(push_params: dict, sender_params: dict, default_params: dict):
+    """Apply group default_params with priority: sender > default."""
+    for key in BARK_OPTIONAL_KEYS:
+        if key in push_params:
+            continue
+        if key in sender_params and sender_params[key] is not None and str(sender_params[key]) != "":
+            push_params[key] = sender_params[key]
+        elif key in default_params and default_params[key] is not None and str(default_params[key]) != "":
+            push_params[key] = default_params[key]
+
+
 async def _handle_notify(key: str, arguments: dict) -> dict:
-    """Execute the notify tool: resolve key, save to DB, push to Bark, notify clients."""
+    """
+    Execute the notify tool:
+    1. Resolve key
+    2. Route message to determine group (keyword/mapping, no AI)
+    3. Apply group's default_params
+    4. Save to DB, push to Bark, notify hub
+    """
     resolved = resolve_key(key)
     params = {k: v for k, v in arguments.items() if v is not None}
 
     raw_title = params.get("title", "")
     raw_subtitle = params.get("subtitle", "")
     raw_body = params.get("body", "")
-    group = params.get("group", "general")
+    specified_group = params.get("group")
+
+    # Separate sender-specified Bark optional params from content params
+    sender_params = {}
+    for k in BARK_OPTIONAL_KEYS:
+        if k in params and params[k] is not None and str(params[k]) != "":
+            sender_params[k] = params[k]
 
     if resolved["key_type"] == KeyType.DEVICE:
         admin = get_admin()
@@ -142,7 +171,7 @@ async def _handle_notify(key: str, arguments: dict) -> dict:
             "isError": True,
         }
 
-    # AU_ / AG_ key path: save to DB, push, notify hub
+    # AU_ / AG_ key path: route → apply defaults → save DB → push → notify
     server_targets = resolved.get("server_targets", {})
     if not server_targets:
         return {
@@ -152,6 +181,38 @@ async def _handle_notify(key: str, arguments: dict) -> dict:
 
     key_type = resolved["key_type"]
     user_key = resolved.get("original_key", key)
+
+    # Step 1: Route message (synchronous: specified → mapping → keyword → fallback to general)
+    route_result = route_message(raw_title, raw_body, specified_group)
+    handler_group = route_result.get("handler_group")
+    bark_group = route_result.get("bark_group")
+
+    if not handler_group:
+        handler_group = "general"
+    if not bark_group:
+        bark_group = handler_group
+
+    logger.info(
+        "MCP notify routed: group=%s bark_group=%s source=%s key=%s",
+        handler_group, bark_group, route_result.get("source"), key[:12],
+    )
+
+    # Step 2: Get group config and apply default_params
+    prompts_config = get_prompts()
+    group_config = prompts_config.get("groups", {}).get(handler_group, {})
+    default_params = group_config.get("default_params", {})
+
+    push_params = {
+        "title": raw_title,
+        "body": raw_body,
+        "group": bark_group,
+    }
+    if raw_subtitle:
+        push_params["subtitle"] = raw_subtitle
+    if params.get("markdown"):
+        push_params["markdown"] = params["markdown"]
+
+    _apply_group_defaults(push_params, sender_params, default_params)
 
     # Resolve target user keys for group notifications
     if key_type == KeyType.GROUP:
@@ -167,28 +228,25 @@ async def _handle_notify(key: str, arguments: dict) -> dict:
     else:
         target_user_keys = [user_key]
 
-    push_params = dict(params)
-    push_params["group"] = group
-
-    sender_params_str = json.dumps(
+    bark_params_str = json.dumps(
         {k: v for k, v in push_params.items()
          if k not in ("title", "subtitle", "body", "group")},
         ensure_ascii=False,
     )
 
-    # Save message to DB
+    # Step 3: Save to DB
     msg_id = None
     if _db:
         for target_uk in target_user_keys:
             msg_id = _db.save_message(
                 user_key=target_uk,
-                group_name=group,
+                group_name=bark_group,
                 title=raw_title,
                 subtitle=raw_subtitle,
                 body=raw_body,
                 original_title=raw_title,
                 original_body=raw_body,
-                bark_params=sender_params_str,
+                bark_params=bark_params_str,
                 ai_processed=False,
             )
 
@@ -201,12 +259,13 @@ async def _handle_notify(key: str, arguments: dict) -> dict:
     push_params.pop("device_key", None)
     push_params.pop("device_keys", None)
 
+    # Step 4: Push to Bark
     results = await forward_to_bark_multi(server_targets, push_params)
 
     if _db and msg_id and any(r.get("success") for r in results):
         _db.update_bark_message_id(msg_id, msg_id)
 
-    # Notify connected clients for real-time sync
+    # Step 5: Notify connected clients for real-time sync
     if _hub:
         for target_uk in target_user_keys:
             _hub.notify(target_uk)
