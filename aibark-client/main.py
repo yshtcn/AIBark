@@ -171,7 +171,7 @@ class TrayManager:
     def _build_menu(self):
         import pystray
         return pystray.Menu(
-            pystray.MenuItem("显示窗口", lambda: self._on_show()),
+            pystray.MenuItem("显示窗口", lambda: self._on_show(), default=True),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
                 lambda _: "关闭推送提醒" if self._notifications_enabled else "开启推送提醒",
@@ -292,7 +292,7 @@ def run_gui():
 
     server_url = config["server_url"]
     user_key = config["user_key"]
-    app_url = f"{server_url}/app/{user_key}"
+    app_url = f"{server_url}/app/{user_key}?source=desktop"
 
     logger.info("AIBark Client v%s — opening %s", CLIENT_VERSION, app_url)
 

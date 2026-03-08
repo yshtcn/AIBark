@@ -411,6 +411,37 @@ a{color:var(--primary);text-decoration:none}
   display:none;
 }
 
+/* ─ Pinned groups ─ */
+.group-tab.pinned{background:var(--tag-bg)}
+.group-tab .pin-icon{font-size:.65rem;margin-left:3px;opacity:.6;vertical-align:middle}
+.group-tab.dragging{opacity:.4}
+.group-tab.drag-over{border-bottom:3px solid var(--primary)!important}
+.group-tab-sep{width:1px;background:var(--border);margin:6px 2px;flex-shrink:0}
+
+/* ─ Context menu ─ */
+.ctx-menu{
+  position:fixed;background:var(--card);border:1px solid var(--border);
+  border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,.15);z-index:250;
+  min-width:120px;overflow:hidden;display:none;
+}
+.ctx-menu.show{display:block}
+.ctx-menu .ctx-item{
+  padding:10px 16px;font-size:.85rem;cursor:pointer;
+  color:var(--text);white-space:nowrap;
+}
+.ctx-menu .ctx-item:hover{background:var(--tag-bg)}
+
+/* ─ Header text button ─ */
+.header .btn-text{
+  background:rgba(255,255,255,.15);border:none;color:#fff;
+  padding:5px 10px;border-radius:14px;cursor:pointer;font-size:.78rem;
+  white-space:nowrap;
+}
+.header .btn-text:hover{background:rgba(255,255,255,.25)}
+
+/* ─ Settings hint ─ */
+.s-hint{font-size:.75rem;color:var(--warning);margin-top:6px;display:block;padding:0 0 4px}
+
 /* ─ Desktop enhancements ─ */
 @media(min-width:768px){
   .msg-list{max-width:640px;margin:0 auto;padding:16px}
@@ -424,6 +455,7 @@ a{color:var(--primary);text-decoration:none}
 
 <div class="header">
   <h1>AIBark</h1>
+  <button class="btn-text" onclick="markAllRead()" title="全部标为已读">全部已读</button>
   <button class="btn-icon" id="btnRefresh" onclick="doRefresh()" title="刷新">&#x21bb;</button>
   <button class="btn-icon" id="btnSettings" onclick="toggleSettings()" title="设置">&#x2699;</button>
 </div>
@@ -460,9 +492,9 @@ a{color:var(--primary);text-decoration:none}
     <h2>设置</h2>
   </div>
   <div class="settings-content">
-    <div class="s-group">
+    <div class="s-group" id="pushSettingsGroup">
       <h3>推送通知</h3>
-      <div class="s-row">
+      <div class="s-row" id="pushRow">
         <label>浏览器推送</label>
         <button class="toggle" id="pushToggle" onclick="togglePush()"></button>
       </div>
@@ -470,6 +502,7 @@ a{color:var(--primary);text-decoration:none}
         <label>推送状态</label>
         <span class="s-val" id="pushStatus">检查中...</span>
       </div>
+      <span class="s-hint" id="pushHint"></span>
     </div>
     <div class="s-group">
       <h3>连接</h3>
@@ -492,6 +525,11 @@ a{color:var(--primary);text-decoration:none}
   </div>
 </div>
 
+<div class="ctx-menu" id="ctxMenu">
+  <div class="ctx-item" id="ctxPin" onclick="ctxAction('pin')">&#x1f4cc; 置顶分组</div>
+  <div class="ctx-item" id="ctxUnpin" onclick="ctxAction('unpin')">取消置顶</div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -509,6 +547,10 @@ let _pollController = null;
 let _pollActive = false;
 let _swRegistration = null;
 let _pushSubscription = null;
+let _pinnedGroups = JSON.parse(localStorage.getItem('aibark_pinned_groups') || '[]');
+const _isDesktopClient = new URLSearchParams(location.search).get('source') === 'desktop';
+let _ctxTarget = null;
+let _dragGroup = null;
 
 /* ─── Utils ─── */
 function esc(s) { const d = document.createElement('div'); d.textContent = s||''; return d.innerHTML; }
@@ -628,31 +670,52 @@ function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 /* ─── Render ─── */
 function renderGroups() {
   const container = document.getElementById('groupTabs');
-  const allGroups = ['__all__', ..._groups];
 
   const unreadByGroup = {};
+  let totalUnread = 0;
   for (const m of _messages) {
     if (!m.is_read) {
       const g = m.group_name || '';
       unreadByGroup[g] = (unreadByGroup[g] || 0) + 1;
-      unreadByGroup['__all__'] = (unreadByGroup['__all__'] || 0) + 1;
+      totalUnread++;
     }
   }
 
   let html = '';
-  for (const g of allGroups) {
-    const label = g === '__all__' ? '全部' : g;
-    const active = g === _activeGroup ? ' active' : '';
-    const badge = unreadByGroup[g] ? `<span class="badge">${unreadByGroup[g]}</span>` : '';
-    html += `<div class="group-tab${active}" data-group="${esc(g)}" onclick="selectGroup('${esc(g)}')">${esc(label)}${badge}</div>`;
+  html += makeGroupTab('__all__', '全部', null, false, false);
+  html += makeGroupTab('__unread__', '未读', totalUnread, false, false);
+
+  const validPinned = _pinnedGroups.filter(g => _groups.includes(g));
+  if (validPinned.length) html += '<div class="group-tab-sep"></div>';
+  for (const g of validPinned) {
+    html += makeGroupTab(g, g, unreadByGroup[g], true, true);
   }
+
+  const regularGroups = _groups.filter(g => !_pinnedGroups.includes(g));
+  if (regularGroups.length && validPinned.length) html += '<div class="group-tab-sep"></div>';
+  for (const g of regularGroups) {
+    html += makeGroupTab(g, g, unreadByGroup[g], false, true);
+  }
+
   container.innerHTML = html;
+}
+
+function makeGroupTab(key, label, unread, pinned, hasContext) {
+  const active = key === _activeGroup ? ' active' : '';
+  const pinnedCls = pinned ? ' pinned' : '';
+  const badge = (unread && unread > 0) ? `<span class="badge">${unread}</span>` : '';
+  const pinIcon = pinned ? '<span class="pin-icon">\ud83d\udccc</span>' : '';
+  const drag = pinned ? ` draggable="true" ondragstart="onDragStart(event,'${esc(key)}')" ondragover="onDragOver(event)" ondragleave="onDragLeave(event)" ondrop="onDrop(event,'${esc(key)}')" ondragend="onDragEnd(event)"` : '';
+  const ctx = hasContext ? ` oncontextmenu="showCtxMenu(event,'${esc(key)}')"` : '';
+  return `<div class="group-tab${active}${pinnedCls}" data-group="${esc(key)}" onclick="selectGroup('${esc(key)}')"${drag}${ctx}>${esc(label)}${pinIcon}${badge}</div>`;
 }
 
 function renderMessages() {
   const container = document.getElementById('msgList');
   let filtered = _messages;
-  if (_activeGroup !== '__all__') {
+  if (_activeGroup === '__unread__') {
+    filtered = _messages.filter(m => !m.is_read);
+  } else if (_activeGroup !== '__all__') {
     filtered = _messages.filter(m => m.group_name === _activeGroup);
   }
 
@@ -732,6 +795,99 @@ function closeDetail() {
   document.getElementById('msgModal').classList.remove('show');
 }
 
+/* ─── Mark all read ─── */
+async function markAllRead() {
+  try {
+    await fetch(SYNC_API + '/read?user_key=' + encodeURIComponent(USER_KEY), {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ all: true }),
+    });
+    for (const m of _messages) m.is_read = true;
+    renderGroups();
+    renderMessages();
+    toast('已全部标为已读');
+  } catch (e) { toast('操作失败'); }
+}
+
+/* ─── Group pinning ─── */
+function savePinnedGroups() {
+  localStorage.setItem('aibark_pinned_groups', JSON.stringify(_pinnedGroups));
+}
+function pinGroup(name) {
+  if (!_pinnedGroups.includes(name)) {
+    _pinnedGroups.push(name);
+    savePinnedGroups();
+    renderGroups();
+    toast('已置顶: ' + name);
+  }
+}
+function unpinGroup(name) {
+  _pinnedGroups = _pinnedGroups.filter(g => g !== name);
+  savePinnedGroups();
+  renderGroups();
+  toast('已取消置顶: ' + name);
+}
+
+/* ─── Group context menu ─── */
+function showCtxMenu(e, groupName) {
+  e.preventDefault();
+  e.stopPropagation();
+  const menu = document.getElementById('ctxMenu');
+  _ctxTarget = groupName;
+  const isPinned = _pinnedGroups.includes(groupName);
+  document.getElementById('ctxPin').style.display = isPinned ? 'none' : '';
+  document.getElementById('ctxUnpin').style.display = isPinned ? '' : 'none';
+  menu.style.left = Math.min(e.clientX, window.innerWidth - 140) + 'px';
+  menu.style.top = Math.min(e.clientY, window.innerHeight - 80) + 'px';
+  menu.classList.add('show');
+}
+function ctxAction(action) {
+  document.getElementById('ctxMenu').classList.remove('show');
+  if (!_ctxTarget) return;
+  if (action === 'pin') pinGroup(_ctxTarget);
+  else if (action === 'unpin') unpinGroup(_ctxTarget);
+  _ctxTarget = null;
+}
+document.addEventListener('click', () => {
+  document.getElementById('ctxMenu').classList.remove('show');
+});
+
+/* ─── Drag reorder pinned groups ─── */
+function onDragStart(e, groupName) {
+  _dragGroup = groupName;
+  e.dataTransfer.effectAllowed = 'move';
+  e.target.classList.add('dragging');
+}
+function onDragOver(e) {
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'move';
+  const tab = e.target.closest('.group-tab');
+  if (tab && tab.classList.contains('pinned')) tab.classList.add('drag-over');
+}
+function onDragLeave(e) {
+  const tab = e.target.closest('.group-tab');
+  if (tab) tab.classList.remove('drag-over');
+}
+function onDrop(e, targetGroup) {
+  e.preventDefault();
+  const tab = e.target.closest('.group-tab');
+  if (tab) tab.classList.remove('drag-over');
+  if (!_dragGroup || _dragGroup === targetGroup) return;
+  const fromIdx = _pinnedGroups.indexOf(_dragGroup);
+  const toIdx = _pinnedGroups.indexOf(targetGroup);
+  if (fromIdx < 0 || toIdx < 0) return;
+  _pinnedGroups.splice(fromIdx, 1);
+  _pinnedGroups.splice(toIdx, 0, _dragGroup);
+  savePinnedGroups();
+  renderGroups();
+  _dragGroup = null;
+}
+function onDragEnd(e) {
+  e.target.classList.remove('dragging');
+  _dragGroup = null;
+}
+
 /* ─── Settings ─── */
 function toggleSettings() {
   document.getElementById('settingsPanel').classList.toggle('show');
@@ -739,6 +895,18 @@ function toggleSettings() {
 
 /* ─── Push notifications ─── */
 async function initPush() {
+  const hint = document.getElementById('pushHint');
+  const pushRow = document.getElementById('pushRow');
+
+  if (_isDesktopClient) {
+    pushRow.style.display = 'none';
+    document.getElementById('pushStatus').textContent = '由桌面客户端管理';
+    hint.textContent = '推送通知通过桌面客户端的系统托盘提醒，可在托盘右键菜单中开关。';
+    return;
+  }
+
+  hint.textContent = '\u26a0 浏览器推送仅对当前设备/浏览器生效';
+
   if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
     document.getElementById('pushStatus').textContent = '浏览器不支持';
     return;
