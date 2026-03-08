@@ -1,13 +1,12 @@
 """
 AIBark Client - PyInstaller EXE build helper.
 
-Auto-detects PySide6 binaries and constructs correct PyInstaller args.
+Uses pywebview + pystray for a lightweight WebView shell.
 Called by build-exe.bat.
 """
 
 import os
 import sys
-import glob
 import shutil
 import subprocess
 
@@ -34,10 +33,14 @@ def build():
         '--onefile',
         '--noconsole',
         '--name', 'aibark',
-        '--hidden-import', 'PySide6.QtWidgets',
-        '--hidden-import', 'PySide6.QtCore',
-        '--hidden-import', 'PySide6.QtGui',
-        '--hidden-import', 'PySide6.QtNetwork',
+        '--hidden-import', 'webview',
+        '--hidden-import', 'webview.platforms.edgechromium',
+        '--hidden-import', 'pystray',
+        '--hidden-import', 'pystray._win32',
+        '--hidden-import', 'PIL',
+        '--hidden-import', 'PIL.Image',
+        '--hidden-import', 'PIL.ImageDraw',
+        '--hidden-import', 'PIL.ImageFont',
         '--hidden-import', 'httpx',
         '--hidden-import', 'httpx._transports',
         '--hidden-import', 'httpx._transports.default',
@@ -46,7 +49,8 @@ def build():
         '--hidden-import', 'anyio',
         '--hidden-import', 'anyio._backends',
         '--hidden-import', 'anyio._backends._asyncio',
-        '--collect-all', 'PySide6',
+        '--hidden-import', 'clr_loader',
+        '--hidden-import', 'pythonnet',
     ]
 
     pyinstaller_args.append('main.py')
@@ -81,7 +85,8 @@ def build():
         print("       configure server_url and user_key")
         print("    3. App starts in system tray after setup")
         print()
-        print("  Config stored at: %APPDATA%\\.aibark\\client.json")
+        print("  Prerequisites: Microsoft Edge WebView2 Runtime")
+        print("  (pre-installed on Windows 10/11)")
         print("=" * 60)
     else:
         print("[ERROR] Output file not found, build may have failed")
