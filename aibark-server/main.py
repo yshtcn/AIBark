@@ -97,6 +97,10 @@ async def setup_guard(request: Request, call_next):
     return await call_next(request)
 
 
+@app.get("/healthz")
+async def healthz():
+    return {"status": "ok", "setup_completed": is_setup_completed()}
+
 app.include_router(setup_router)
 app.include_router(admin_ui_router)
 app.include_router(web_client_router)
@@ -106,8 +110,3 @@ app.include_router(mcp.router)
 app.include_router(admin.router)
 app.include_router(landing_router)
 app.include_router(bark.router)
-
-
-@app.get("/healthz")
-async def healthz():
-    return {"status": "ok", "setup_completed": is_setup_completed()}
