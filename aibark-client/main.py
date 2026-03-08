@@ -173,12 +173,39 @@ def _win32_show_window(title="AIBark"):
             return
         SW_RESTORE = 9
         user32.ShowWindow(hwnd, SW_RESTORE)
-        # Allow our process to steal foreground (required on Win10/11)
         user32.SetForegroundWindow(hwnd)
         user32.BringWindowToTop(hwnd)
         logger.debug("Win32 API: window shown (hwnd=%s)", hwnd)
     except Exception:
         logger.debug("Win32 show window failed", exc_info=True)
+
+
+# ── Notification click callback server ───────────────────────────────────
+
+def _start_notify_server(on_click):
+    """Start a tiny localhost HTTP server to receive notification click callbacks."""
+    from http.server import HTTPServer, BaseHTTPRequestHandler
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(
+                b"<html><body style='font:14px sans-serif;color:#888;"
+                b"text-align:center;padding:40px'>"
+                b"AIBark<script>window.close()</script></body></html>"
+            )
+            threading.Timer(0.1, on_click).start()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    logger.info("Notification callback server on port %d", port)
+    return port
 
 
 class TrayManager:
@@ -190,6 +217,7 @@ class TrayManager:
         self._tray = None
         self._unread = 0
         self._last_notify_at = 0.0
+        self._notify_port = 0
 
     def start(self):
         import pystray
@@ -238,13 +266,33 @@ class TrayManager:
     def notifications_enabled(self) -> bool:
         return self._notifications_enabled
 
+    def set_notify_port(self, port: int):
+        self._notify_port = port
+
     def show_notification(self, title: str, message: str):
-        if self._tray and self._notifications_enabled:
-            self._last_notify_at = time.time()
-            if self._show_content:
-                self._tray.notify(message, title)
-            else:
-                self._tray.notify("", "AIBark - 新消息")
+        if not self._notifications_enabled:
+            return
+        self._last_notify_at = time.time()
+        display_title = title if self._show_content else "AIBark"
+        display_msg = message if self._show_content else "新消息"
+
+        # Use winotify for clickable toast notifications on Windows
+        if self._notify_port and sys.platform == "win32":
+            try:
+                from winotify import Notification
+                toast = Notification(
+                    app_id="AIBark",
+                    title=display_title,
+                    msg=display_msg,
+                    launch=f"http://127.0.0.1:{self._notify_port}/show",
+                )
+                toast.show()
+                return
+            except Exception:
+                logger.debug("winotify failed, falling back to pystray", exc_info=True)
+
+        if self._tray:
+            self._tray.notify(display_msg, display_title)
 
     @property
     def has_recent_notification(self) -> bool:
@@ -412,6 +460,9 @@ def run_gui():
         threading.Thread(target=_force_exit, daemon=True).start()
 
     tray = TrayManager(on_activate=toggle_window, on_quit=quit_app)
+    notify_port = _start_notify_server(_show_and_refresh)
+    tray.set_notify_port(notify_port)
+
     poller = NotificationPoller(
         server_url, user_key, tray,
         is_visible_fn=lambda: _state["visible"],

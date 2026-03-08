@@ -21,6 +21,7 @@ a = Analysis(
         'anyio',
         'clr_loader',
         'pythonnet',
+        'winotify',
     ],
     hookspath=[],
     hooksconfig={},

@@ -75,6 +75,7 @@ def build():
         '--hidden-import', 'anyio._backends._asyncio',
         '--hidden-import', 'clr_loader',
         '--hidden-import', 'pythonnet',
+        '--hidden-import', 'winotify',
     ]
 
     pyinstaller_args.append('main.py')
