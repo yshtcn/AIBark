@@ -161,6 +161,26 @@ def _create_tray_icon():
     return img
 
 
+def _win32_show_window(title="AIBark"):
+    """Use Win32 API to reliably show and bring the window to foreground."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32
+        hwnd = user32.FindWindowW(None, title)
+        if not hwnd:
+            return
+        SW_RESTORE = 9
+        user32.ShowWindow(hwnd, SW_RESTORE)
+        # Allow our process to steal foreground (required on Win10/11)
+        user32.SetForegroundWindow(hwnd)
+        user32.BringWindowToTop(hwnd)
+        logger.debug("Win32 API: window shown (hwnd=%s)", hwnd)
+    except Exception:
+        logger.debug("Win32 show window failed", exc_info=True)
+
+
 class TrayManager:
     def __init__(self, on_activate, on_quit):
         self._on_activate = on_activate
@@ -169,6 +189,7 @@ class TrayManager:
         self._show_content = True
         self._tray = None
         self._unread = 0
+        self._last_notify_at = 0.0
 
     def start(self):
         import pystray
@@ -219,10 +240,15 @@ class TrayManager:
 
     def show_notification(self, title: str, message: str):
         if self._tray and self._notifications_enabled:
+            self._last_notify_at = time.time()
             if self._show_content:
                 self._tray.notify(message, title)
             else:
                 self._tray.notify("", "AIBark - 新消息")
+
+    @property
+    def has_recent_notification(self) -> bool:
+        return time.time() - self._last_notify_at < 60
 
     def update_tooltip(self, unread: int):
         self._unread = unread
@@ -354,15 +380,16 @@ def run_gui():
         try:
             window.show()
             window.restore()
-            _state["visible"] = True
         except Exception:
-            logger.warning("Failed to show window", exc_info=True)
+            logger.debug("pywebview show/restore failed", exc_info=True)
+        _win32_show_window("AIBark")
+        _state["visible"] = True
         threading.Timer(0.5, _refresh_page).start()
 
     def toggle_window():
         if not _state["alive"]:
             return
-        if _state["visible"]:
+        if _state["visible"] and not tray.has_recent_notification:
             try:
                 window.hide()
                 _state["visible"] = False
