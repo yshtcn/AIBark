@@ -24,11 +24,12 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 def _load_version() -> str:
-    for base in (Path(__file__).parent.parent, Path(__file__).parent):
+    for base in (Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent):
         p = base / "version.json"
         if p.exists():
             try:
-                return json.loads(p.read_text(encoding="utf-8")).get("server", "unknown")
+                data = json.loads(p.read_text(encoding="utf-8"))
+                return data.get("version") or data.get("server") or "unknown"
             except Exception:
                 pass
     return "unknown"
@@ -81,7 +82,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AIBark",
     description="AI-powered Bark push notification middleware",
-    version="0.2.0",
+    version=SERVER_VERSION,
     lifespan=lifespan,
 )
 

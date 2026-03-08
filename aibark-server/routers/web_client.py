@@ -156,7 +156,8 @@ def _load_version() -> str:
         vp = p / "version.json"
         if vp.exists():
             try:
-                return json.loads(vp.read_text(encoding="utf-8")).get("server", "unknown")
+                data = json.loads(vp.read_text(encoding="utf-8"))
+                return data.get("version") or data.get("server") or "unknown"
             except Exception:
                 pass
         if p.parent == p:
