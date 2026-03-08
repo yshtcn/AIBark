@@ -15,6 +15,7 @@ from routers import bark, message, sync, mcp, admin
 from routers.admin_ui import router as admin_ui_router
 from routers.setup import router as setup_router, check_setup_status, is_setup_completed
 from routers.web_client import router as web_client_router, init_deps as web_client_init
+from routers.landing import router as landing_router, init_config_dir as landing_init
 
 logging.basicConfig(
     level=logging.INFO,
@@ -61,6 +62,7 @@ async def lifespan(app: FastAPI):
     admin.init_db(db)
     admin.init_processor(processor)
     web_client_init(db, hub, config_dir=CONFIG_DIR)
+    landing_init(config_dir=CONFIG_DIR)
 
     if is_setup_completed():
         await processor.start()
@@ -83,7 +85,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-SETUP_PASSTHROUGH = {"/setup", "/setup/status", "/setup/save", "/healthz", "/openapi.json", "/docs", "/redoc", "/admin/dashboard", "/mcp", "/app"}
+SETUP_PASSTHROUGH = {"/setup", "/setup/status", "/setup/save", "/healthz", "/openapi.json", "/docs", "/redoc", "/admin/dashboard", "/mcp", "/app", "/validate-key"}
 
 
 @app.middleware("http")
@@ -102,6 +104,7 @@ app.include_router(message.router)
 app.include_router(sync.router)
 app.include_router(mcp.router)
 app.include_router(admin.router)
+app.include_router(landing_router)
 app.include_router(bark.router)
 
 
