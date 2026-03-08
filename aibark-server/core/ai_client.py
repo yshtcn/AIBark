@@ -152,6 +152,28 @@ async def _call_with_fallback(
     )
 
 
+def _expand_dot_keys(flat: dict) -> dict:
+    """Expand dot-notation keys to nested dicts.
+
+    {"thinking.type": "disabled", "a": 1}
+    → {"thinking": {"type": "disabled"}, "a": 1}
+
+    Multiple dots work too:
+    {"options.num_ctx": 4096} → {"options": {"num_ctx": 4096}}
+    """
+    result: dict = {}
+    for key, value in flat.items():
+        if "." not in key:
+            result[key] = value
+            continue
+        parts = key.split(".")
+        target = result
+        for part in parts[:-1]:
+            target = target.setdefault(part, {})
+        target[parts[-1]] = value
+    return result
+
+
 async def _call_single_model(
     model_info: dict,
     system_prompt: str,
@@ -173,9 +195,17 @@ async def _call_single_model(
 
     payload: dict = {"model": model_name, "messages": messages}
 
-    use_json_mode = json_mode or choices.get("response_format") == "json_object"
-    if use_json_mode:
-        payload["response_format"] = {"type": "json_object"}
+    extra_params: dict = {}
+    if choices:
+        extra_params = _expand_dot_keys(choices)
+        rf = extra_params.get("response_format")
+        if isinstance(rf, str):
+            extra_params["response_format"] = {"type": rf}
+
+    if json_mode:
+        extra_params["response_format"] = {"type": "json_object"}
+
+    payload.update(extra_params)
 
     headers = {
         "Content-Type": "application/json",
@@ -188,8 +218,9 @@ async def _call_single_model(
         "nickname": nickname,
         "timeout": f"{timeout:.0f}s",
         "message_count": len(messages),
-        "response_format": "json_object" if use_json_mode else "text",
     }
+    for k, v in extra_params.items():
+        request_meta[k] = json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else str(v)
 
     logger.info("POST %s (model=%s, timeout=%.0fs)", url, nickname, timeout)
     async with httpx.AsyncClient(timeout=timeout) as client:
