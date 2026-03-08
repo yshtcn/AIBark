@@ -153,13 +153,15 @@ def _create_tray_icon():
 
 
 class TrayManager:
-    def __init__(self, on_toggle, on_quit):
+    def __init__(self, on_toggle, on_show, on_quit):
         self._on_toggle = on_toggle
+        self._on_show = on_show
         self._on_quit = on_quit
         self._notifications_enabled = True
         self._show_content = True
         self._tray = None
         self._unread = 0
+        self._last_notify_at = 0.0
 
     def start(self):
         import pystray
@@ -170,10 +172,16 @@ class TrayManager:
         )
         self._tray.run()
 
+    def _default_action(self):
+        if time.time() - self._last_notify_at < 10:
+            self._on_show()
+        else:
+            self._on_toggle()
+
     def _build_menu(self):
         import pystray
         return pystray.Menu(
-            pystray.MenuItem("显示/隐藏窗口", lambda: self._on_toggle(), default=True),
+            pystray.MenuItem("显示/隐藏窗口", lambda: self._default_action(), default=True),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
                 lambda _: "关闭推送提醒" if self._notifications_enabled else "开启推送提醒",
@@ -207,6 +215,7 @@ class TrayManager:
 
     def show_notification(self, title: str, message: str):
         if self._tray and self._notifications_enabled:
+            self._last_notify_at = time.time()
             if self._show_content:
                 self._tray.notify(message, title)
             else:
@@ -286,7 +295,7 @@ class NotificationPoller:
                 title = latest.get("title") or latest.get("original_title") or "新消息"
                 body = latest.get("body") or latest.get("original_body") or ""
                 if len(unread) > 1:
-                    body = f"还有 {len(unread) - 1} 条未读消息"
+                    body = (body[:100] + f"\n— 还有 {len(unread) - 1} 条未读消息").strip()
                 self.tray.show_notification(title, body[:200])
         except Exception as e:
             logger.warning("Notification fetch error: %s", e)
@@ -348,7 +357,16 @@ def run_gui():
             os._exit(0)
         threading.Thread(target=_force_exit, daemon=True).start()
 
-    tray = TrayManager(on_toggle=toggle_window, on_quit=quit_app)
+    def show_window():
+        if not _state["visible"]:
+            try:
+                window.show()
+                window.restore()
+                _state["visible"] = True
+            except Exception:
+                pass
+
+    tray = TrayManager(on_toggle=toggle_window, on_show=show_window, on_quit=quit_app)
     poller = NotificationPoller(server_url, user_key, tray)
 
     def on_closing():
