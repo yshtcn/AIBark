@@ -10,6 +10,7 @@ notification client with:
 """
 import json
 import logging
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Request
@@ -192,11 +193,23 @@ async def icon_512():
                         headers={"Cache-Control": "public, max-age=86400"})
 
 
+# ── Version info ──────────────────────────────────────────────────────────
+
+def _load_version() -> str:
+    for base in (Path(__file__).resolve().parent.parent, Path(__file__).resolve().parent):
+        vp = base / "version.json"
+        if vp.exists():
+            try:
+                return json.loads(vp.read_text(encoding="utf-8")).get("server", "unknown")
+            except Exception:
+                pass
+    return "unknown"
+
+
+_APP_VERSION = _load_version()
+
+
 # ── Main SPA Page ──────────────────────────────────────────────────────────
-
-def _get_app_html() -> str:
-    return APP_HTML
-
 
 @router.get("/app/{user_key}")
 async def web_client_app(user_key: str):
@@ -208,7 +221,7 @@ async def web_client_app(user_key: str):
             status_code=400,
         )
 
-    html = _get_app_html().replace("__USER_KEY__", user_key)
+    html = APP_HTML.replace("__USER_KEY__", user_key).replace("__VERSION__", _APP_VERSION)
     return HTMLResponse(html)
 
 
@@ -519,7 +532,7 @@ a{color:var(--primary);text-decoration:none}
       <h3>关于</h3>
       <div class="s-row">
         <label>AIBark Web</label>
-        <span class="s-val">v0.2.0</span>
+        <span class="s-val">v__VERSION__</span>
       </div>
     </div>
   </div>

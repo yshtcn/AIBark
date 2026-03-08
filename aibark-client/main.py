@@ -152,10 +152,11 @@ def _create_tray_icon():
 
 
 class TrayManager:
-    def __init__(self, on_show, on_quit):
-        self._on_show = on_show
+    def __init__(self, on_toggle, on_quit):
+        self._on_toggle = on_toggle
         self._on_quit = on_quit
         self._notifications_enabled = True
+        self._show_content = True
         self._tray = None
         self._unread = 0
 
@@ -171,11 +172,15 @@ class TrayManager:
     def _build_menu(self):
         import pystray
         return pystray.Menu(
-            pystray.MenuItem("显示窗口", lambda: self._on_show(), default=True),
+            pystray.MenuItem("显示/隐藏窗口", lambda: self._on_toggle(), default=True),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem(
                 lambda _: "关闭推送提醒" if self._notifications_enabled else "开启推送提醒",
                 self._toggle_notifications,
+            ),
+            pystray.MenuItem(
+                lambda _: "隐藏通知内容" if self._show_content else "显示通知内容",
+                self._toggle_content,
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出", lambda: self._on_quit()),
@@ -188,13 +193,23 @@ class TrayManager:
         if self._tray:
             self._tray.update_menu()
 
+    def _toggle_content(self):
+        self._show_content = not self._show_content
+        state = "显示" if self._show_content else "隐藏"
+        logger.info("Notification content %s", state)
+        if self._tray:
+            self._tray.update_menu()
+
     @property
     def notifications_enabled(self) -> bool:
         return self._notifications_enabled
 
     def show_notification(self, title: str, message: str):
         if self._tray and self._notifications_enabled:
-            self._tray.notify(message, title)
+            if self._show_content:
+                self._tray.notify(message, title)
+            else:
+                self._tray.notify("", "AIBark - 新消息")
 
     def update_tooltip(self, unread: int):
         self._unread = unread
@@ -290,7 +305,7 @@ def run_gui():
             sys.exit(0)
         save_config(config)
 
-    server_url = config["server_url"]
+    server_url = config["server_url"].rstrip("/")
     user_key = config["user_key"]
     app_url = f"{server_url}/app/{user_key}?source=desktop"
 
@@ -302,18 +317,24 @@ def run_gui():
         min_size=(360, 480),
     )
 
-    _window_ref = {"win": window, "alive": True}
+    _state = {"alive": True, "visible": True}
 
-    def show_window():
-        if _window_ref["alive"]:
-            try:
+    def toggle_window():
+        if not _state["alive"]:
+            return
+        try:
+            if _state["visible"]:
+                window.hide()
+                _state["visible"] = False
+            else:
                 window.show()
                 window.restore()
-            except Exception:
-                pass
+                _state["visible"] = True
+        except Exception:
+            pass
 
     def quit_app():
-        _window_ref["alive"] = False
+        _state["alive"] = False
         poller.stop()
         tray.stop()
         try:
@@ -321,17 +342,19 @@ def run_gui():
         except Exception:
             pass
 
-    tray = TrayManager(on_show=show_window, on_quit=quit_app)
+    tray = TrayManager(on_toggle=toggle_window, on_quit=quit_app)
     poller = NotificationPoller(server_url, user_key, tray)
 
     def on_closing():
         """Minimize to tray instead of closing."""
         window.hide()
+        _state["visible"] = False
         return False
 
     window.events.closing += on_closing
 
     def on_shown():
+        _state["visible"] = True
         poller.start()
 
     window.events.shown += on_shown
@@ -356,7 +379,7 @@ def run_cli():
         print("  server_url: https://your-server.com")
         print("  user_key:   AU_your_key")
         sys.exit(1)
-    url = f"{config['server_url']}/app/{config['user_key']}"
+    url = f"{config['server_url'].rstrip('/')}/app/{config['user_key']}"
     print(f"Opening {url} ...")
     webbrowser.open(url)
 
