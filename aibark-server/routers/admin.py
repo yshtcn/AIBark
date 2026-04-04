@@ -166,6 +166,38 @@ async def list_models(auth=Depends(_require_auth)):
     return JSONResponse({"code": 200, "data": config})
 
 
+def _validate_model_groups(data: dict) -> Optional[str]:
+    """Validate model_Group nesting rules. Returns error message or None."""
+    groups = data.get("model_Group", {})
+    models = data.get("models", {})
+    if not groups:
+        return None
+
+    for gname, gcfg in groups.items():
+        gtype = gcfg.get("type", "random")
+        members = gcfg.get("models", [])
+
+        if gtype == "random":
+            for m in members:
+                if m in groups:
+                    return (
+                        f"random 组 '{gname}' 中不允许引用其他组（发现 '{m}'）。"
+                        f"仅 fallback 组可以嵌套 random 组。"
+                    )
+        elif gtype == "fallback":
+            for m in members:
+                if m in groups:
+                    ref_type = groups[m].get("type", "random")
+                    if ref_type != "random":
+                        return (
+                            f"fallback 组 '{gname}' 引用了 '{m}'（类型: {ref_type}），"
+                            f"仅允许引用 random 类型的组。"
+                        )
+                    if m == gname:
+                        return f"组 '{gname}' 不能引用自身。"
+    return None
+
+
 @router.post("/models")
 async def update_models(request: Request, auth=Depends(_require_auth)):
     if isinstance(auth, JSONResponse):
@@ -174,6 +206,10 @@ async def update_models(request: Request, auth=Depends(_require_auth)):
         data = await request.json()
     except Exception:
         return JSONResponse({"code": 400, "message": "Invalid JSON"}, status_code=400)
+
+    err = _validate_model_groups(data)
+    if err:
+        return JSONResponse({"code": 400, "message": err}, status_code=400)
 
     save_config("models", data)
     reload_config("models")

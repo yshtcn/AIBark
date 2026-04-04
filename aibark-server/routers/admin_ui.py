@@ -668,7 +668,13 @@ async function loadModels() {
   const gEl = document.getElementById('modelGroupsDisplay');
   let gH='<h3>模型组</h3>';
   for (const [gn,g] of Object.entries(groups)) {
-    gH+=`<div style="margin:.5rem 0"><strong>${esc(gn)}</strong> (${esc(g.type)})：${(g.models||[]).map(m=>'<span class="tag">'+esc(m)+'</span>').join(' ')}</div>`;
+    const tags = (g.models||[]).map(m => {
+      const isGroup = m in groups;
+      const bg = isGroup ? 'background:#e8f0fe;border:1px dashed #1a73e8' : '';
+      const prefix = isGroup ? '⤵ ' : '';
+      return `<span class="tag" style="${bg}">${prefix}${esc(m)}</span>`;
+    }).join(' ');
+    gH+=`<div style="margin:.5rem 0"><strong>${esc(gn)}</strong> (${esc(g.type)})：${tags}</div>`;
   }
   if (data.default_Router) gH+=`<div style="margin-top:.75rem;color:#888;font-size:.85rem">默认路由组：<strong>${esc(data.default_Router)}</strong> | 默认处理组：<strong>${esc(data.default_MessageHandler)}</strong></div>`;
   gEl.innerHTML = gH;
@@ -831,6 +837,16 @@ async function retryAllFailed() {
 
 /* ---- Relay steps renderer ---- */
 const _RL_SOURCE = {specified:'直接指定',mapped:'分组映射',keyword:'关键词匹配',ai:'AI 路由',ai_fallback:'AI 路由（降级）',skip_ai:'跳过 AI',pending_ai:'等待 AI'};
+function _renderFallbackErrors(errors) {
+  if (!errors||!errors.length) return '';
+  let rows = '';
+  for (const e of errors) {
+    const grp = e.group ? `<span style="color:#6c757d;font-size:.75rem">[${esc(e.group)}]</span> ` : '';
+    const isGrp = e.is_group ? ' <span style="background:#e2e3e5;color:#383d41;padding:0 4px;border-radius:3px;font-size:.7rem">组</span>' : '';
+    rows += `<div style="display:flex;align-items:baseline;gap:6px;padding:3px 0;border-bottom:1px solid #f0f0f0"><span style="color:#495057;font-size:.8rem;min-width:120px">${grp}<code>${esc(e.model)}</code>${isGrp}</span><span style="color:#dc3545;font-size:.78rem">${esc(e.error)}</span></div>`;
+  }
+  return `<details style="margin-top:6px"><summary style="font-size:.78rem;color:#dc3545;cursor:pointer;list-style:none;user-select:none">⚠ Fallback 过程中 ${errors.length} 次失败</summary><div class="rl-box" style="margin-top:4px;background:#fff5f5;border-color:#f5c6cb"><div class="rl-box-lbl" style="color:#721c24">失败记录</div>${rows}</div></details>`;
+}
 function _renderDebugSection(dbg) {
   if (!dbg) return '';
   if (dbg.note && Object.keys(dbg).length===1) return `<div class="rl-box" style="margin-top:6px"><div class="rl-box-lbl">说明</div><div class="rl-fld"><span style="white-space:pre-wrap">${esc(dbg.note)}</span></div></div>`;
@@ -838,10 +854,13 @@ function _renderDebugSection(dbg) {
   const codeStyle = 'background:#1e1e1e;color:#d4d4d4;border-radius:5px;padding:8px;font-size:.75rem;font-family:Consolas,monospace;white-space:pre-wrap;word-break:break-all;max-height:240px;overflow-y:auto;margin-top:4px;display:block';
   if (dbg.request) {
     let rr='';
+    const fbErrors = dbg.request.fallback_errors;
     for (const [k,v] of Object.entries(dbg.request)) {
+      if (k==='fallback_errors') continue;
       if (v!==null&&v!==undefined&&v!=='') rr+=`<div class="rl-fld"><span>${esc(k)}</span><span>${esc(String(v))}</span></div>`;
     }
     if (rr) p+=`<div class="rl-box" style="margin-top:6px"><div class="rl-box-lbl">AI API 请求参数</div>${rr}</div>`;
+    if (fbErrors) p += _renderFallbackErrors(fbErrors);
   } else if (dbg.api_url) {
     p += `<div style="margin-top:4px;font-size:.78rem;color:#555">API: <code style="background:#f0f4ff;padding:1px 4px;border-radius:3px;font-family:monospace;color:#1a73e8;font-size:.75rem">${esc(dbg.api_url)}</code></div>`;
   }

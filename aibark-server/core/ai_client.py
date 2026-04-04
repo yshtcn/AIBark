@@ -2,8 +2,10 @@
 OpenAI-compatible AI client with per-model timeout and full-group fallback.
 
 Model group strategies:
-  - "fallback": try models in config order; on failure try next
-  - "random": shuffle models, then try each until one succeeds
+  - "fallback": try models in config order; on failure try next.
+                Supports nesting: entries can reference "random" groups.
+  - "random":   shuffle models, then try each until one succeeds.
+                Cannot nest other groups (only concrete model aliases).
 In both strategies EVERY model in the group is attempted before raising an error.
 """
 import json
@@ -32,12 +34,13 @@ async def call_ai_model(
     Call an AI model via OpenAI-compatible API.
 
     Tries every model in the group before giving up:
-    - "fallback"  → ordered, first to last
-    - "random"    → shuffled order (different each call)
+    - "fallback"  → ordered, first to last (entries may reference random groups)
+    - "random"    → shuffled order (different each call, no nesting)
 
     Returns:
         (content, model_nickname, request_meta)
         request_meta includes api_url, model, timeout, response_format etc.
+        If fallback occurred, request_meta["fallback_errors"] lists prior failures.
     """
     models_config = get_models_config(config_dir)
     model_groups = models_config.get("model_Group", {})
@@ -53,13 +56,15 @@ async def call_ai_model(
 
         if strategy == "random":
             random.shuffle(model_names)
-        # For both strategies we now try every model in order
+
+        allow_nesting = strategy == "fallback"
         return await _call_with_fallback(
-            model_names, all_models, system_prompt, user_message, history, json_mode,
+            model_names, all_models,
+            model_groups if allow_nesting else {},
+            system_prompt, user_message, history, json_mode,
             group_name=model_group,
         )
 
-    # model_group is set but not found — fail immediately with a clear message
     if model_group:
         available = list(model_groups.keys())
         raise ValueError(
@@ -68,7 +73,6 @@ async def call_ai_model(
             f"Check models.json and make sure the group name matches exactly (case-sensitive)."
         )
 
-    # No group specified — use first available model
     if not all_models:
         raise ValueError("No models configured at all")
     first_name = next(iter(all_models))
@@ -99,24 +103,98 @@ def _select_model(model_group: Optional[str], config_dir: Optional[str] = None) 
     return {**all_models[chosen], "nickname": chosen}
 
 
+def _try_call_error_msg(exc: Exception) -> str:
+    """Format a concise error message from a model call exception."""
+    if isinstance(exc, httpx.ReadTimeout):
+        return "ReadTimeout"
+    if isinstance(exc, httpx.ConnectTimeout):
+        return "ConnectTimeout"
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"HTTP {exc.response.status_code}"
+    return f"{type(exc).__name__}: {exc}"
+
+
 async def _call_with_fallback(
     model_names: list[str],
     all_models: dict,
+    model_groups: dict,
     system_prompt: str,
     user_message: str,
     history: Optional[list[dict]],
     json_mode: bool,
     group_name: str = "",
 ) -> tuple[str, str, dict]:
-    """Try each model in order; log failures and continue to next."""
-    errors: list[str] = []
+    """Try each model/group entry in order; log failures and continue to next.
+
+    When model_groups is non-empty (fallback strategy), entries that match a
+    group name are expanded: random-group models are shuffled and each is
+    tried before moving to the next fallback entry.
+    """
+    fallback_errors: list[dict] = []
     total = len(model_names)
 
     for idx, name in enumerate(model_names, start=1):
+
+        # ── Nested group reference ──
+        if model_groups and name in model_groups:
+            nested = model_groups[name]
+            nested_type = nested.get("type", "random")
+
+            if nested_type != "random":
+                msg = f"嵌套组类型 '{nested_type}' 不支持（仅允许 random）"
+                logger.warning("[%s] Nested group '%s': %s — skipping", group_name, name, msg)
+                fallback_errors.append({"model": name, "is_group": True, "error": msg})
+                continue
+
+            sub_models = list(nested.get("models", []))
+            if not sub_models:
+                logger.warning("[%s] Nested group '%s' has no models — skipping", group_name, name)
+                fallback_errors.append({"model": name, "is_group": True, "error": "组内无模型"})
+                continue
+
+            random.shuffle(sub_models)
+            sub_total = len(sub_models)
+            logger.info(
+                "[%s] Trying entry %d/%d: nested random group '%s' (%d models)",
+                group_name, idx, total, name, sub_total,
+            )
+
+            for si, sname in enumerate(sub_models, start=1):
+                smodel = all_models.get(sname)
+                if not smodel:
+                    logger.warning("[%s/%s] Model '%s' not configured, skipping", group_name, name, sname)
+                    fallback_errors.append({"model": sname, "group": name, "error": "模型未配置"})
+                    continue
+
+                timeout = float(smodel.get("timeout", DEFAULT_TIMEOUT))
+                logger.info(
+                    "[%s/%s] Trying model %d/%d: '%s' (timeout=%.0fs)",
+                    group_name, name, si, sub_total, sname, timeout,
+                )
+                try:
+                    content, nickname, meta = await _call_single_model(
+                        {**smodel, "nickname": sname},
+                        system_prompt, user_message, history, json_mode,
+                    )
+                    if fallback_errors:
+                        meta["fallback_errors"] = fallback_errors
+                    return content, nickname, meta
+                except Exception as e:
+                    msg = _try_call_error_msg(e)
+                    logger.warning("[%s/%s] %s: %s — trying next", group_name, name, sname, msg)
+                    fallback_errors.append({"model": sname, "group": name, "error": msg})
+
+            logger.warning(
+                "[%s] All %d models in nested group '%s' failed — trying next entry",
+                group_name, sub_total, name,
+            )
+            continue
+
+        # ── Regular model ──
         model_info = all_models.get(name)
         if not model_info:
             logger.warning("[%s] Model '%s' not found in models config, skipping", group_name, name)
-            errors.append(f"{name}: not configured")
+            fallback_errors.append({"model": name, "error": "模型未配置"})
             continue
 
         timeout = float(model_info.get("timeout", DEFAULT_TIMEOUT))
@@ -125,30 +203,25 @@ async def _call_with_fallback(
             group_name or "?", idx, total, name, timeout,
         )
         try:
-            return await _call_single_model(
+            content, nickname, meta = await _call_single_model(
                 {**model_info, "nickname": name},
                 system_prompt, user_message, history, json_mode,
             )
-        except httpx.ReadTimeout:
-            msg = f"{name}: ReadTimeout (>{timeout:.0f}s)"
-            logger.warning("[%s] %s — trying next model", group_name, msg)
-            errors.append(msg)
-        except httpx.ConnectTimeout:
-            msg = f"{name}: ConnectTimeout"
-            logger.warning("[%s] %s — trying next model", group_name, msg)
-            errors.append(msg)
-        except httpx.HTTPStatusError as e:
-            msg = f"{name}: HTTP {e.response.status_code}"
-            logger.warning("[%s] %s — trying next model", group_name, msg)
-            errors.append(msg)
+            if fallback_errors:
+                meta["fallback_errors"] = fallback_errors
+            return content, nickname, meta
         except Exception as e:
-            msg = f"{name}: {type(e).__name__}: {e}"
-            logger.warning("[%s] %s — trying next model", group_name, msg)
-            errors.append(msg)
+            msg = _try_call_error_msg(e)
+            logger.warning("[%s] %s: %s — trying next", group_name, name, msg)
+            fallback_errors.append({"model": name, "error": msg})
 
-    summary = "; ".join(errors)
+    summary = "; ".join(
+        f"{e.get('group', '')}/{e['model']}: {e['error']}" if e.get("group")
+        else f"{e['model']}: {e['error']}"
+        for e in fallback_errors
+    )
     raise RuntimeError(
-        f"All {total} model(s) in group '{group_name}' failed. Errors: [{summary}]"
+        f"All {total} entries in group '{group_name}' failed. Errors: [{summary}]"
     )
 
 
