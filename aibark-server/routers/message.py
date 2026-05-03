@@ -57,6 +57,9 @@ def _debug_section(dbg: dict) -> str:
     if dbg.get("user_message"):
         um = _esc(dbg["user_message"])
         parts.append(f'<details class="rl-sub"><summary>发给 AI 的消息</summary><pre class="rl-pre">{um}</pre></details>')
+    if dbg.get("thinking_content"):
+        tc = _esc(dbg["thinking_content"])
+        parts.append(f'<details class="rl-sub"><summary>AI 思考过程</summary><pre class="rl-pre">{tc}</pre></details>')
     if dbg.get("raw_response"):
         rr = _esc(dbg["raw_response"])
         parts.append(f'<details class="rl-sub"><summary>AI 原始回复</summary><pre class="rl-pre">{rr}</pre></details>')

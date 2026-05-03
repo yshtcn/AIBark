@@ -195,6 +195,8 @@ async def route_message_ai(
             "user_message": user_message,
             "raw_response": content,
         }
+        if request_meta.get("thinking_content"):
+            debug_info["thinking_content"] = request_meta["thinking_content"]
 
         route_data = _parse_route_response(content)
         handler_group = route_data.get("handler_group", "").strip().strip("'\"")

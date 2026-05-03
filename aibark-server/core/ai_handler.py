@@ -42,19 +42,22 @@ def _build_handler_system_prompt(
     default_params: dict,
 ) -> str:
     """
-    Append a dynamic Bark parameter schema section to the group's handler_prompt.
+    Append a concise Bark output specification to the group's handler_prompt.
 
-    The schema classifies every Bark parameter into:
-      - Required output: title, body
-      - Optional output: all other Bark params (AI may choose to set them)
-      - Sender-specified: values already fixed by the message source → AI output ignored
-      - Group defaults: values pre-set in group config → AI may override or leave unchanged
+    Only title and body are required. Optional Bark parameters (level, sound, etc.)
+    are mentioned briefly — NOT enumerated one-by-one — to avoid nudging the model
+    into filling every field. Group defaults and sender-specified values are noted
+    so the model knows what is already handled externally.
     """
-    # Collect sender-specified and group-default param keys (Bark optional params only)
     sender_specified: dict[str, Any] = {
         k: original_params[k]
         for k in BARK_PARAM_DOCS
         if k in original_params and original_params[k] is not None and str(original_params[k]) != ""
+    }
+
+    has_defaults = {
+        k: v for k, v in default_params.items()
+        if k in BARK_PARAM_DOCS and v is not None and str(v) != ""
     }
 
     lines: list[str] = [
@@ -68,37 +71,31 @@ def _build_handler_system_prompt(
         '  "title"  : 标题（字符串）',
         '  "body"   : 正文（字符串）',
         "",
-        "可选字段（根据消息内容判断是否需要设置）：",
+        "仅输出 title 和 body 即可。除非消息内容明确需要调整推送行为，否则不要设置任何可选字段。",
     ]
 
-    for k, desc in BARK_PARAM_DOCS.items():
-        if k == "subtitle":
-            continue  # handled below after required
-        if k in sender_specified:
-            continue  # skip — will show in "sender-specified" section
-        if k in default_params and default_params[k] is not None and str(default_params[k]) != "":
-            lines.append(f'  "{k}" : {desc}  [分组默认值: {default_params[k]}，如无特殊原因可不更改]')
-        else:
-            lines.append(f'  "{k}" : {desc}')
+    if has_defaults:
+        defaults_summary = "、".join(f'{k}={v}' for k, v in has_defaults.items())
+        lines.append(f"该分组已配置默认推送参数（{defaults_summary}），系统会自动应用，无需重复设置。")
 
-    # subtitle is optional too
-    if "subtitle" not in sender_specified:
-        lines.append('  "subtitle" : 副标题（可不设置）')
+    lines.append("")
+    lines.append(
+        "如确有必要覆盖推送行为，可额外设置以下可选字段（绝大多数情况不需要）："
+    )
+    lines.append(
+        '  "subtitle"（副标题）、"level"（推送优先级: active/timeSensitive/passive）、'
+        '"sound"（铃声名）、"icon"（图标URL）、"image"（附图URL）'
+    )
 
     if sender_specified:
+        ignored = "、".join(f'"{k}"' for k in sender_specified)
         lines.append("")
-        lines.append("以下字段已由消息源指定，即使你输出也会被忽略，无需处理：")
-        for k, v in sender_specified.items():
-            lines.append(f'  "{k}" : {v}  ({BARK_PARAM_DOCS.get(k, "")})')
+        lines.append(f"以下字段已由消息源锁定，你的输出会被忽略：{ignored}")
 
     lines.append("")
     lines.append("变量替换（节省 token）：")
-    lines.append("若需在输出中引用原始消息内容，可使用以下变量，系统将自动替换为完整原文：")
-    lines.append("  {{original_title}} — 原始标题")
-    lines.append("  {{original_body}} — 原始正文")
-    lines.append("  {{original_subtitle}} — 原始副标题")
-    lines.append('示例："body": "摘要内容\\n\\n原文：{{original_body}}"')
-    lines.append("注意：仅在确实需要保留完整原文时使用变量，一般情况请直接改写和精简。")
+    lines.append("若需引用原始消息内容，可使用 {{original_title}}、{{original_body}}、{{original_subtitle}}，系统将自动替换为完整原文。")
+    lines.append("仅在确实需要保留完整原文时使用变量，一般情况请直接改写和精简。")
 
     return "\n".join(lines)
 
@@ -218,6 +215,8 @@ async def handle_message(
             "user_message": user_message,
             "raw_response": content,
         }
+        if request_meta.get("thinking_content"):
+            debug_info["thinking_content"] = request_meta["thinking_content"]
 
         ai_result = _parse_ai_response(content)
 

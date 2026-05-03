@@ -866,6 +866,7 @@ function _renderDebugSection(dbg) {
   }
   if (dbg.system_prompt) p += `<details style="margin-top:4px"><summary style="font-size:.78rem;color:#1a73e8;cursor:pointer;list-style:none;user-select:none">▶ 系统提示词</summary><code style="${codeStyle}">${esc(dbg.system_prompt)}</code></details>`;
   if (dbg.user_message) p += `<details style="margin-top:4px"><summary style="font-size:.78rem;color:#1a73e8;cursor:pointer;list-style:none;user-select:none">▶ 发给 AI 的消息</summary><code style="${codeStyle}">${esc(dbg.user_message)}</code></details>`;
+  if (dbg.thinking_content) p += `<details style="margin-top:4px"><summary style="font-size:.78rem;color:#9c27b0;cursor:pointer;list-style:none;user-select:none">💭 AI 思考过程</summary><code style="${codeStyle}">${esc(dbg.thinking_content)}</code></details>`;
   if (dbg.raw_response) p += `<details style="margin-top:4px"><summary style="font-size:.78rem;color:#1a73e8;cursor:pointer;list-style:none;user-select:none">▶ AI 原始回复</summary><code style="${codeStyle}">${esc(dbg.raw_response)}</code></details>`;
   if (dbg.error) p += `<div style="color:#dc3545;font-size:.8rem;margin-top:4px">错误: ${esc(dbg.error)}</div>`;
   return p ? `<div style="margin-top:6px">${p}</div>` : '';

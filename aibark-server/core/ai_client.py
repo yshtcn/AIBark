@@ -9,6 +9,7 @@ Model group strategies:
 In both strategies EVERY model in the group is attempted before raising an error.
 """
 import json
+import re
 import random
 import logging
 from typing import Optional
@@ -247,6 +248,23 @@ def _expand_dot_keys(flat: dict) -> dict:
     return result
 
 
+_THINK_TAG_RE = re.compile(r"<think>(.*?)</think>", re.DOTALL)
+
+
+def _strip_thinking(content: str) -> tuple[str, str]:
+    """Extract and remove <think>...</think> blocks from content.
+
+    Returns (cleaned_content, thinking_text). If no tags found,
+    thinking_text is empty and content is returned unchanged.
+    """
+    thoughts: list[str] = []
+    def _collect(m: re.Match) -> str:
+        thoughts.append(m.group(1).strip())
+        return ""
+    cleaned = _THINK_TAG_RE.sub(_collect, content).strip()
+    return cleaned, "\n\n".join(thoughts)
+
+
 async def _call_single_model(
     model_info: dict,
     system_prompt: str,
@@ -301,7 +319,25 @@ async def _call_single_model(
         resp.raise_for_status()
         data = resp.json()
 
-    content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+    message_obj = data.get("choices", [{}])[0].get("message", {})
+    content = message_obj.get("content", "")
+
+    # ── Collect thinking / reasoning output ──
+    thinking_parts: list[str] = []
+
+    # 1) Dedicated reasoning_content field (DeepSeek, etc.)
+    reasoning = message_obj.get("reasoning_content", "")
+    if reasoning:
+        thinking_parts.append(reasoning.strip())
+
+    # 2) <think> tags embedded in content (QwQ, open-source models)
+    content, inline_thinking = _strip_thinking(content)
+    if inline_thinking:
+        thinking_parts.append(inline_thinking)
+
+    if thinking_parts:
+        request_meta["thinking_content"] = "\n\n".join(thinking_parts)
+
     usage = data.get("usage")
     if usage:
         request_meta["tokens_prompt"] = usage.get("prompt_tokens", "")
