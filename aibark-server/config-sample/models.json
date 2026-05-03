@@ -32,13 +32,17 @@
     }
   },
   "model_Group": {
+    "cheap_models": {
+      "type": "random",
+      "models": ["gpt4o-mini", "local-ollama"]
+    },
     "group_name1": {
       "type": "random",
       "models": ["gpt4o-mini", "gpt4o"]
     },
     "group_name2": {
       "type": "fallback",
-      "models": ["gpt4o-mini", "gpt4o"]
+      "models": ["cheap_models", "gpt4o"]
     }
   },
   "default_Router": "group_name1",
